@@ -1,6 +1,6 @@
 {
   "name": "mcsc-desktop",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "MCSC Desktop dashboard for Minecraft servers over SSH",
@@ -12,7 +12,7 @@
   },
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/verify-electron-assets.cjs",
     "test:desktop": "node --test tests-js/*.test.cjs",
     "preview": "vite preview --host 0.0.0.0",
     "desktop:dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on tcp:5173 && cross-env MCSC_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
