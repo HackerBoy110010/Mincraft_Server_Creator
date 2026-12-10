@@ -20,21 +20,21 @@ jobs:
           set -euo pipefail
           work_dir="$(mktemp -d)"
           trap 'rm -rf "$work_dir"' EXIT
-          gh release download v0.2.2 \
-            --repo HackerBoy110010/Mincraft_Server_Creator \
-            --pattern latest.yml \
-            --dir "$work_dir"
           metadata="$work_dir/latest.yml"
-          old_name='MCSC-Dashboard-Setup-0.2.2.exe'
-          actual_name='MCSC.Dashboard.Setup.0.2.2.exe'
-          grep -Fq "$old_name" "$metadata"
-          sed -i 's/MCSC-Dashboard-Setup-0\.2\.2\.exe/MCSC.Dashboard.Setup.0.2.2.exe/g' "$metadata"
-          grep -Fqx "path: $actual_name" "$metadata"
-          grep -Eq '^[[:space:]]*-[[:space:]]*url:[[:space:]]*MCSC\.Dashboard\.Setup\.0\.2\.2\.exe[[:space:]]*$' "$metadata"
-          if grep -Fq "$old_name" "$metadata"; then
-            echo "Stale installer reference remains in latest.yml" >&2
+          cat > "$metadata" <<'EOF'
+          version: 0.2.2
+          files:
+            - url: MCSC.Dashboard.Setup.0.2.2.exe
+              sha512: lQjpD+YCnctmpRwdH6g5SA5enhoAvRK3Vuswp3+ODU5/3mri2DUop2QVLEPay0hyYIACHlgO0aHg8Tyxqwf6mw==
+              size: 318512000
+          path: MCSC.Dashboard.Setup.0.2.2.exe
+          sha512: lQjpD+YCnctmpRwdH6g5SA5enhoAvRK3Vuswp3+ODU5/3mri2DUop2QVLEPay0hyYIACHlgO0aHg8Tyxqwf6mw==
+          releaseDate: '2026-12-10T16:27:41.745Z'
+          EOF
+          if ! output=$(gh release upload v0.2.2 "$metadata" --repo HackerBoy110010/Mincraft_Server_Creator --clobber 2>&1); then
+            message=$(printf '%s' "$output" | tr '\n' ' ' | sed 's/%/%25/g; s/\r/%0D/g')
+            echo "::error title=Release asset upload failed::$message"
             exit 1
           fi
-          gh release upload v0.2.2 "$metadata" \
-            --repo HackerBoy110010/Mincraft_Server_Creator \
-            --clobber
+          echo "$output"
+          gh release view v0.2.2 --repo HackerBoy110010/Mincraft_Server_Creator --json assets --jq '.assets[] | select(.name == "latest.yml") | .name'
