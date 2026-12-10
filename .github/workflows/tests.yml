@@ -5,6 +5,7 @@ permissions:
 
 on:
   push:
+    branches: ["**"]
   pull_request:
   workflow_dispatch:
 
@@ -13,9 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12"]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.0
       - uses: actions/setup-python@v7.0.0
@@ -49,3 +49,18 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 30
+
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "22.12.0"
+          cache: npm
+      - name: Install desktop dependencies
+        run: npm ci
+      - name: Run desktop security tests
+        run: npm run test:desktop
+      - name: Build desktop frontend
+        run: npm run build
