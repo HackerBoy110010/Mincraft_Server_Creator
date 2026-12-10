@@ -43,7 +43,7 @@ jobs:
           "$RUNNER_TEMP/mcsc-wheel-test/bin/python" -m pip install dist/*.whl
           "$RUNNER_TEMP/mcsc-wheel-test/bin/mcsc" --help
       - name: Upload test packages
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: mcsc-python-package-${{ github.sha }}
           path: dist/*
