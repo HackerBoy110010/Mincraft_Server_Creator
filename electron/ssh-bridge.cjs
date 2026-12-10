@@ -16,6 +16,37 @@ const REMOTE_BRIDGE_COMMAND = [
   'fi',
 ].join('\n');
 
+const FINAL_AUTH_FAILURE = /^All configured authentication methods failed$/i;
+
+function isRecoverableAuthenticationError(error) {
+  if (!error || typeof error.message !== 'string') return false;
+  return error.level === 'agent'
+    || (error.level === 'client-authentication' && !FINAL_AUTH_FAILURE.test(error.message));
+}
+
+function normalizeSshError(error, { agentError = null, keySource = 'system-agent' } = {}) {
+  const original = error instanceof Error ? error : new Error(String(error));
+  if (FINAL_AUTH_FAILURE.test(original.message)) {
+    if (keySource === 'password') {
+      return new Error('SSH-Passwortanmeldung fehlgeschlagen. Prüfe SSH-Benutzername und Passwort und ob der Server Passwortanmeldung erlaubt. Das Passwort wird nicht gespeichert.');
+    }
+    const agentDetail = agentError
+      ? 'Der lokale SSH-Agent ist nicht erreichbar oder enthält keinen passenden Schlüssel. '
+      : '';
+    return new Error(`${agentDetail}SSH-Schlüsselanmeldung fehlgeschlagen. Prüfe den Benutzernamen und den Schlüssel. Wenn du normalerweise einen Alias aus ~/.ssh/config verwendest, gib diesen statt der IP ein; alternativ wähle „Lokale Schlüsseldatei auswählen“. Der öffentliche Schlüssel muss auf Ubuntu in ~/.ssh/authorized_keys stehen. Falls dein Server SSH-Passwörter verlangt, wähle die Passwort-Anmeldemethode.`);
+  }
+  if (/failed to connect to agent|failed to retrieve identities from agent/i.test(original.message)) {
+    return new Error('Der lokale SSH-Agent ist nicht erreichbar. Starte den OpenSSH-Agent und lade den passenden Schlüssel (ssh-add -l), oder wähle „Lokale Schlüsseldatei auswählen“ beziehungsweise SSH-Passwort.');
+  }
+  if (/timed out while waiting for handshake/i.test(original.message)) {
+    return new Error('Zeitüberschreitung beim SSH-Verbindungsaufbau. Prüfe Host/IP, SSH-Port, Netzwerk und ob der SSH-Dienst auf Ubuntu erreichbar ist.');
+  }
+  if (/encrypted.*key|passphrase.*required|requires.*passphrase/i.test(original.message)) {
+    return new Error('Der SSH-Schlüssel ist verschlüsselt. Gib seine Passphrase ein und verbinde erneut.');
+  }
+  return original;
+}
+
 const MCSC_PYTHON_RESOLVER = [
   'set -eu',
   'MCSC_PATH="$(command -v mcsc 2>/dev/null || true)"',
@@ -65,9 +96,11 @@ function buildMCSCInstallCommand(remotePath, targetVersion) {
 }
 
 class SshBridge {
-  constructor({ profile, userDataPath, parentWindow, onEvent, passphrase }) {
+  constructor({ profile, userDataPath, parentWindow, onEvent, passphrase, password, createClient = () => new Client() }) {
     this.profile = profile;
+    this.createClient = createClient;
     this.passphrase = typeof passphrase === 'string' ? passphrase : null;
+    this.password = typeof password === 'string' ? password : null;
     this.userDataPath = userDataPath;
     this.parentWindow = parentWindow;
     this.onEvent = onEvent;
@@ -171,6 +204,12 @@ class SshBridge {
 
   authOptions() {
     let privateKey;
+    if (this.profile.keySource === 'password') {
+      if (typeof this.password !== 'string' || this.password.length === 0 || this.password.length > 4096) {
+        throw new Error('Gib das SSH-Anmeldepasswort ein. Es wird nicht gespeichert.');
+      }
+      return { password: this.password };
+    }
     if (this.profile.keySource === 'key-file') {
       try {
         const info = fs.statSync(this.profile.keyPath);
@@ -197,7 +236,7 @@ class SshBridge {
       ? null
       : configuredAgent || process.env.SSH_AUTH_SOCK || (process.platform === 'win32' ? String.raw`\\.\pipe\openssh-ssh-agent` : null);
     if (!privateKey && !agent) {
-      throw new Error('Kein SSH-Schlüssel und kein SSH-Agent gefunden. Starte deinen OpenSSH-Agent, prüfe ~/.ssh/config oder wähle eine lokale Schlüsseldatei aus.');
+      throw new Error('Kein SSH-Schlüssel und kein SSH-Agent gefunden. Starte den OpenSSH-Agent, prüfe ~/.ssh/config, wähle eine lokale Schlüsseldatei oder verwende SSH-Passwortanmeldung.');
     }
     return { ...(privateKey ? { privateKey } : {}), ...(agent ? { agent } : {}), ...(privateKey && this.passphrase ? { passphrase: this.passphrase } : {}) };
   }
@@ -216,9 +255,10 @@ class SshBridge {
       return Promise.reject(error instanceof Error ? error : new Error(String(error)));
     }
     return new Promise((resolve, reject) => {
-      const client = new Client();
+      const client = this.createClient();
       this.client = client;
       let settled = false;
+      let agentError = null;
       const fail = (error) => {
         if (settled) return;
         settled = true;
@@ -228,6 +268,13 @@ class SshBridge {
 
       client.once('ready', () => {
         this.passphrase = null;
+        this.password = null;
+        if (auth && Object.hasOwn(auth, 'passphrase')) auth.passphrase = undefined;
+        if (auth && Object.hasOwn(auth, 'password')) auth.password = undefined;
+        if (client.config) {
+          client.config.passphrase = undefined;
+          client.config.password = undefined;
+        }
         client.exec(REMOTE_BRIDGE_COMMAND, { pty: false }, (error, channel) => {
           if (error) return fail(error);
           this.channel = channel;
@@ -258,26 +305,54 @@ class SshBridge {
             .catch(fail);
         });
       });
-      client.once('error', (error) => {
-        const message = /All configured authentication methods failed/i.test(error.message)
-          ? 'SSH-Anmeldung fehlgeschlagen. Prüfe Benutzer, Schlüssel und dass der Schlüssel im Agent entsperrt ist.'
-          : error.message;
-        fail(new Error(message));
+      // ssh2 emits some authentication errors while it is still trying the next
+      // configured key or agent. Keep a persistent listener: a later timeout or
+      // final authentication error must never become an uncaught main-process error.
+      client.on('error', (error) => {
+        if (isRecoverableAuthenticationError(error)) {
+          if (error.level === 'agent') agentError ||= error;
+          return;
+        }
+        const normalized = normalizeSshError(error, { agentError, keySource: this.profile.keySource });
+        if (!settled) {
+          fail(normalized);
+          return;
+        }
+        if (!this.ready) return;
+        this.rejectPending(normalized);
+        if (typeof this.onEvent === 'function') {
+          this.onEvent({ event: 'connection.closed', message: normalized.message });
+        }
+        this.close();
       });
       client.once('end', () => {
         if (!this.ready) fail(new Error('Die SSH-Verbindung wurde vor Abschluss des Handshakes geschlossen.'));
       });
-      client.connect({
-        host: this.resolvedProfile.host,
-        port: this.resolvedProfile.port,
-        username: this.resolvedProfile.username,
-        ...auth,
-        hostVerifier: (key) => this.verifyHostKey(key),
-        readyTimeout: 20_000,
-        keepaliveInterval: 10_000,
-        keepaliveCountMax: 3,
-        agentForward: false,
-      });
+      if (this.profile.keySource === 'password') {
+        client.on('keyboard-interactive', (_name, _instructions, _lang, prompts, finish) => {
+          const passwordPrompt = Array.isArray(prompts)
+            && prompts.length === 1
+            && typeof prompts[0]?.prompt === 'string'
+            && /password/i.test(prompts[0].prompt);
+          finish(passwordPrompt && typeof this.password === 'string' ? [this.password] : []);
+        });
+      }
+      try {
+        client.connect({
+          host: this.resolvedProfile.host,
+          port: this.resolvedProfile.port,
+          username: this.resolvedProfile.username,
+          ...auth,
+          hostVerifier: (key) => this.verifyHostKey(key),
+          readyTimeout: 20_000,
+          keepaliveInterval: 10_000,
+          keepaliveCountMax: 3,
+          tryKeyboard: this.profile.keySource === 'password',
+          agentForward: false,
+        });
+      } catch (error) {
+        fail(normalizeSshError(error, { agentError, keySource: this.profile.keySource }));
+      }
     });
   }
 
@@ -467,12 +542,18 @@ class SshBridge {
     this.closed = true;
     this.rejectPending(new Error('Die SSH-Verbindung wurde geschlossen.'));
     try { if (this.channel) this.channel.close(); } catch { /* The remote may already have exited. */ }
-    if (endClient && this.client) {
-      try { this.client.end(); } catch { /* The socket may already be closed. */ }
+    const client = this.client;
+    if (client?.config) {
+      client.config.password = undefined;
+      client.config.passphrase = undefined;
+    }
+    if (endClient && client) {
+      try { client.end(); } catch { /* The socket may already be closed. */ }
     }
     this.channel = null;
     this.client = null;
     this.passphrase = null;
+    this.password = null;
     this.ready = false;
   }
 }

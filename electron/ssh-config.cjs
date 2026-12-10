@@ -204,11 +204,15 @@ function resolveOpenSshProfile(profile, { env = process.env, platform = process.
     r: username,
   };
   let identityFile = null;
-  for (const configured of options.identityFiles || []) {
+  const home = homeDirectory(env);
+  const configuredIdentities = options.identityFiles || [];
+  const defaultIdentities = ['id_ed25519', 'id_ecdsa', 'id_rsa'].map((name) => path.join(home, '.ssh', name));
+  for (const configured of [...configuredIdentities, ...defaultIdentities]) {
     const expanded = interpolate(configured, variables);
-    for (const candidate of expandFilePattern(expanded, homeDirectory(env), homeDirectory(env))) {
+    for (const candidate of expandFilePattern(expanded, home, home)) {
       try {
-        if (fs.statSync(candidate).isFile()) {
+        const info = fs.statSync(candidate);
+        if (info.isFile() && info.size <= 1024 * 1024) {
           identityFile = candidate;
           break;
         }

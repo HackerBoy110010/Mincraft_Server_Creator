@@ -8,7 +8,7 @@ SSH-freundlicher Minecraft-Server-Manager mit einfachem Python-Textmenü. Das Re
 
 Vor der ersten Verbindung muss auf Ubuntu die MCSC-CLI mit `mcsc dashboard-bridge --stdio` verfügbar sein (`mcsc` im PATH oder `~/.venvs/mcsc-beta/bin/mcsc`). Die Desktop-App kann später nach ausdrücklicher Bestätigung auch **das MCSC-Python-Paket** in seiner aktiven virtuellen Umgebung aktualisieren; Minecraft-Serverdateien, Welten und Mods bleiben davon unberührt. Vor Live-Aktionen prüft sie Profil-Slug und Serverpfad; Änderungen am Minecraft-Server erfolgen nur nach sichtbarer Bestätigung.
 
-SSH-Anmeldung nutzt den lokalen OpenSSH-Agent oder eine Schlüsseldatei. Einfache Host-Aliase, `HostName`, `Port`, `IdentityFile`, `IdentityAgent` und `Include` aus der OpenSSH-Konfiguration werden gelesen; `ProxyCommand` und `ProxyJump` werden aus Sicherheitsgründen abgelehnt. Beim ersten Kontakt muss der SHA-256-Hostfingerabdruck außerhalb der App geprüft werden. Schlüsseldatei-Passphrasen werden — falls benötigt — nur für den Anmeldeversuch im Arbeitsspeicher gehalten. Die App speichert lokal nur Verbindungsprofil und bestätigten Hostfingerabdruck; private Schlüssel werden nicht kopiert oder übertragen.
+SSH-Anmeldung unterstützt den lokalen OpenSSH-Agent, Schlüsseldateien aus `~/.ssh/config` oder den üblichen `~/.ssh/id_ed25519`-, `id_ecdsa`- und `id_rsa`-Schlüssel sowie SSH-Passwortanmeldung. Einfache Host-Aliase, `HostName`, `Port`, `IdentityFile`, `IdentityAgent` und `Include` aus der OpenSSH-Konfiguration werden gelesen; `ProxyCommand` und `ProxyJump` werden aus Sicherheitsgründen abgelehnt. Beim ersten Kontakt muss der SHA-256-Hostfingerabdruck außerhalb der App geprüft werden. Schlüssel-Passphrasen und SSH-Passwörter werden nur während der Anmeldung im Arbeitsspeicher gehalten, nicht im Verbindungsprofil gespeichert und nach erfolgreicher Authentifizierung aus der SSH-Client-Konfiguration entfernt. Private Schlüssel werden nicht auf den Server kopiert.
 
 Dateizugriffe sind auf das ausgewählte MCSC-Serverprofil beschränkt. Symlinks werden nicht verfolgt; Uploads werden blockweise mit SHA-256 geprüft; bestätigtes Überschreiben erstellt eine Sicherung; Löschen verschiebt in einen wiederherstellbaren Papierkorb; Textdateien werden mit Konfliktprüfung gesichert. Downloads schreibt die App schrittweise in eine lokal ausgewählte Datei und veröffentlicht sie erst nach erfolgreicher SHA-256-Prüfung.
 
@@ -18,7 +18,7 @@ Die Oberfläche nutzt `@carbon/react`, `@carbon/icons-react` und die offiziellen
 npm install
 npm run dev                 # Browser-Vorschau (keine SSH-Funktionen)
 npm run build               # TypeScript-Prüfung und Produktions-Frontend
-npm run test:desktop        # SSH-Konfiguration + lokaler Download-Speicher
+npm run test:desktop        # SSH-Anmeldung/-Konfiguration + lokaler Download-Speicher
 npm run desktop:dev         # Electron-Entwicklungsshell mit Vite
 npm run dist:win            # Windows-Installer (auf Windows bauen)
 npm run dist:linux          # AppImage und .deb (Linux)
@@ -27,7 +27,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 ### Windows herunterladen, installieren und aktualisieren
 
-Im [GitHub-Release v0.2.1](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.1) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.1.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
+Im [GitHub-Release v0.2.2](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.2) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.2.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
 
 Zum Bauen aus dem Quellcode brauchst du unter Windows Git sowie Node.js 22.12+ (oder 20.19+). In PowerShell im Projektordner:
 
@@ -44,7 +44,7 @@ Nach einer SSH-Verbindung kannst du unter **Serveroptionen → MCSC auf Ubuntu a
 
 Globale Python-Installationen werden absichtlich nicht automatisch überschrieben. Die Windows-App benötigt Zugriff auf GitHub; Ubuntu braucht für dieses Update nur die bestehende SSH-Verbindung und selbst keinen GitHub-Downloadzugriff. Die aktive CLI muss in einer `venv` mit `pip` liegen. Für den ersten öffentlichen Release oder eine Installation außerhalb einer `venv` ist weiterhin eine manuelle Aktualisierung erforderlich. Ein Release muss mit demselben `vX.Y.Z`-Tag sowohl die Desktop-App als auch das Python-Paket veröffentlichen.
 
-Beim Verbindungsformular werden Anzeigename, SSH-Alias/Host, Ubuntu-Benutzer, SSH-Port, MCSC-Profil, Serverpfad und OpenSSH-Agent oder lokale Schlüsseldatei hinterlegt. Der bekannte Profilpfad `/home/erik/MinecraftServers/eriks-server` ist vorausgefüllt. Keine IP-Adresse, Schlüsseldatei, Passphrase oder Zugangsdaten in den Chat einfügen.
+Beim Verbindungsformular werden Anzeigename, SSH-Alias/Host, Ubuntu-Benutzer, SSH-Port, MCSC-Profil, Serverpfad und SSH-Anmeldemethode (Agent/Schlüsseldatei oder Passwort) hinterlegt. Passwörter und Schlüssel-Passphrasen werden nie gespeichert; sie müssen bei einer neuen Passwortanmeldung erneut eingegeben werden. Der bekannte Profilpfad `/home/erik/MinecraftServers/eriks-server` ist vorausgefüllt. Keine IP-Adresse, Schlüsseldatei, Passphrase oder Zugangsdaten in den Chat einfügen.
 
 ## Aktueller Funktionsumfang
 

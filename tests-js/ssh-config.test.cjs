@@ -45,6 +45,17 @@ test('resolves alias, HostName, custom port, included config, and identity file'
   assert.equal(resolved.options.serveraliveinterval, '15');
 });
 
+test('resolves a conventional OpenSSH identity file when the host has no explicit IdentityFile', (t) => {
+  const root = tempHome(t);
+  const identity = path.join(root, '.ssh', 'id_ed25519');
+  fs.writeFileSync(identity, 'fake-key');
+  const resolved = resolveOpenSshProfile(
+    { host: '192.0.2.42', username: 'erik', port: 22 },
+    { env: envFor(root), platform: 'win32' },
+  );
+  assert.equal(resolved.identityFile, identity);
+});
+
 test('profile values override SSH config port while alias User stays overridable', (t) => {
   const root = tempHome(t);
   fs.writeFileSync(path.join(root, '.ssh', 'config'), 'Host mcsc\n  HostName server.example.net\n  User configured-user\n  Port 2224\n');

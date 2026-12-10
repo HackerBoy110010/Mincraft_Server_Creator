@@ -36,7 +36,7 @@ import {
   WarningAlt,
 } from '@carbon/icons-react';
 import { sha256 } from '@noble/hashes/sha2.js';
-import type { BridgeConnectionResult, BridgeEvent, ConnectionProfile, DesktopUpdateState, KeySource, McscUpdateInfo } from './types';
+import type { BridgeConnectionResult, BridgeEvent, ConnectionProfile, DesktopUpdateState, KeySource, McscUpdateInfo, SshCredentials } from './types';
 
 type Page = 'overview' | 'players' | 'files' | 'library' | 'settings' | 'connection' | 'appearance';
 type ThemePair = 'white-g100' | 'g10-g90';
@@ -323,6 +323,7 @@ function ConnectionPage({
   const [busy, setBusy] = useState(false);
   const [keySource, setKeySource] = useState<KeySource>(form.keySource);
   const [passphrase, setPassphrase] = useState('');
+  const [password, setPassword] = useState('');
   const [needsPassphrase, setNeedsPassphrase] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -330,6 +331,7 @@ function ConnectionPage({
     setForm(initial ?? initialConnection);
     setKeySource(initial?.keySource ?? 'system-agent');
     setPassphrase('');
+    setPassword('');
     setNeedsPassphrase(false);
   }, [initial]);
 
@@ -387,6 +389,10 @@ function ConnectionPage({
       setFormError('Wähle zuerst eine lokale Schlüsseldatei aus. Der Schlüsselinhalt wird nicht in die App kopiert.');
       return;
     }
+    if (keySource === 'password' && password.length === 0) {
+      setFormError('Gib das SSH-Anmeldepasswort ein. Es wird nicht gespeichert.');
+      return;
+    }
 
     const cleaned: ConnectionProfile = { ...form, label, host, username, mcscProfile, serverPath, keySource };
     setBusy(true);
@@ -396,7 +402,10 @@ function ConnectionPage({
         setNotice({ kind: 'info', title: 'Webvorschau: SSH ist hier nicht verfügbar.', subtitle: 'In der installierten Desktop-App wird der Hostschlüssel geprüft, eine SSH-Verbindung geöffnet und das MCSC-Profil abgeglichen.' });
         return;
       }
-      const result = await window.mcsc.connectToServer(cleaned, passphrase || undefined);
+      const credentials: SshCredentials | undefined = keySource === 'password'
+        ? { password }
+        : passphrase ? { keyPassphrase: passphrase } : undefined;
+      const result = await window.mcsc.connectToServer(cleaned, credentials);
       if (!result.ok) {
         const message = result.error || 'Die SSH-Verbindung konnte nicht aufgebaut werden.';
         setFormError(message);
@@ -404,6 +413,7 @@ function ConnectionPage({
         return;
       }
       setPassphrase('');
+      setPassword('');
       setNeedsPassphrase(false);
       onConnected(cleaned, result);
     } catch (error) {
@@ -436,19 +446,21 @@ function ConnectionPage({
             </div>
             <TextInput id="connection-user" labelText="Ubuntu-Benutzername für SSH" placeholder="z. B. erik" helperText="Wird anstelle des Users aus der SSH-Konfiguration verwendet." value={form.username} onChange={(event) => update('username', event.target.value)} autoComplete="username" required />
             <TextInput id="connection-path" labelText="Serverordner auf Ubuntu" helperText="Muss genau zum ausgewählten MCSC-Profil passen." value={form.serverPath} onChange={(event) => update('serverPath', event.target.value)} autoComplete="off" required />
-            <Select id="connection-key-source" labelText="SSH-Schlüssel verwenden" helperText="Der private Schlüsselinhalt wird nie auf den Server kopiert." value={keySource} onChange={(event) => { const value = event.target.value as KeySource; setKeySource(value); setPassphrase(''); setNeedsPassphrase(false); update('keySource', value); }}>
-              <SelectItem value="system-agent" text="OpenSSH-Agent oder Schlüssel aus ~/.ssh/config" />
+            <Select id="connection-key-source" labelText="SSH-Anmeldemethode" helperText="SSH-Passwort und Schlüssel-Passphrase werden nur im Arbeitsspeicher gehalten und nie im Verbindungsprofil gespeichert. Agent-Schlüssel mit ssh-add -l prüfen." value={keySource} onChange={(event) => { const value = event.target.value as KeySource; setKeySource(value); setPassphrase(''); setPassword(''); setNeedsPassphrase(false); update('keySource', value); }}>
+              <SelectItem value="system-agent" text="OpenSSH-Agent oder Schlüssel aus ~/.ssh/config / ~/.ssh/" />
               <SelectItem value="key-file" text="Lokale Schlüsseldatei auswählen" />
+              <SelectItem value="password" text="SSH-Passwort verwenden" />
             </Select>
             {keySource === 'key-file' && <div className="key-picker-row"><div className="key-file-name">{form.keyPath || 'Noch keine Schlüsseldatei ausgewählt'}</div><Button kind="tertiary" type="button" onClick={selectKey}>Schlüsseldatei auswählen</Button></div>}
-            {needsPassphrase && <TextInput id="ssh-key-passphrase" type="password" labelText="Passphrase des lokalen SSH-Schlüssels" helperText="Wird nur für diesen Anmeldeversuch im Arbeitsspeicher gehalten und nie gespeichert." value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="off" />}
+            {keySource === 'password' && <TextInput id="ssh-login-password" type="password" labelText="SSH-Anmeldepasswort" helperText="Wird nur für diese Verbindung verwendet und niemals im Profil gespeichert." value={password} onChange={(event) => { setPassword(event.target.value); setFormError(''); }} autoComplete="off" required />}
+            {needsPassphrase && keySource !== 'password' && <TextInput id="ssh-key-passphrase" type="password" labelText="Passphrase des lokalen SSH-Schlüssels" helperText="Wird nur für diesen Anmeldeversuch im Arbeitsspeicher gehalten und nie gespeichert." value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="off" />}
             <div className="hostkey-note"><WarningAlt size={18} /><p>Beim ersten Verbinden musst du den SSH-Fingerabdruck außerhalb der App prüfen. Ein geänderter Fingerabdruck wird blockiert.</p></div>
             <div className="form-actions"><Button kind="primary" type="submit" disabled={busy}>{busy ? 'SSH-Verbindung wird aufgebaut …' : 'Profil speichern &amp; verbinden'}</Button><p>Keine Schlüssel, Passphrasen oder Zugangsdaten im Chat teilen.</p></div>
           </form>
         </Tile>
 
         <aside className="connection-aside">
-          <Tile className="aside-tile"><p className="eyebrow">SO LÄUFT ES</p><ol className="setup-steps"><li><span>1</span><div><strong>Einmal eintragen</strong><small>SSH-Alias oder Host, Benutzer und MCSC-Profil angeben.</small></div></li><li><span>2</span><div><strong>Serveridentität prüfen</strong><small>Den SHA-256-Fingerabdruck mit einer vertrauenswürdigen Quelle vergleichen.</small></div></li><li><span>3</span><div><strong>Sicher verbinden</strong><small>SSH-Agent oder lokale Schlüsseldatei nutzen; Daten bleiben auf diesem PC.</small></div></li></ol></Tile>
+          <Tile className="aside-tile"><p className="eyebrow">SO LÄUFT ES</p><ol className="setup-steps"><li><span>1</span><div><strong>Einmal eintragen</strong><small>SSH-Alias oder Host, Benutzer und MCSC-Profil angeben.</small></div></li><li><span>2</span><div><strong>Serveridentität prüfen</strong><small>Den SHA-256-Fingerabdruck mit einer vertrauenswürdigen Quelle vergleichen.</small></div></li><li><span>3</span><div><strong>Sicher verbinden</strong><small>SSH-Schlüssel oder SSH-Passwort nutzen; Zugangsdaten bleiben lokal.</small></div></li></ol></Tile>
           <Tile className="security-note"><div className="security-note-icon"><WarningAlt size={20} /></div><div><h3>SSH bleibt lokal</h3><p>Die App startet nur den MCSC-CLI-Befehl über die authentifizierte SSH-Sitzung. Es wird kein zusätzlicher öffentlicher Server-Port geöffnet.</p></div></Tile>
         </aside>
       </div>
@@ -1275,7 +1287,7 @@ export default function App() {
       if (event.event === 'connection.closed') {
         setConnected(false);
         setSnapshot(null);
-        setConnectionIssue({ kind: 'warning', title: 'SSH-Verbindung beendet', subtitle: 'Verbinde den Server erneut, um weiterzuarbeiten.' });
+        setConnectionIssue({ kind: 'warning', title: 'SSH-Verbindung beendet', subtitle: event.message || 'Verbinde den Server erneut, um weiterzuarbeiten.' });
       }
     });
     return () => {
@@ -1391,7 +1403,7 @@ export default function App() {
           <div className="nav-footer"><div className="nav-footer-mark">M</div><div><strong>MCSC Desktop</strong><span>{desktopPlatform ? `Desktop · ${desktopPlatform}` : 'Browser-Vorschau'}</span></div></div>
         </SideNav>
 
-        <main className="app-main" id="main-content"><div className="content-wrap"><PageContent page={page} connection={connection} connected={connected} snapshot={snapshot} logs={logs} refreshing={refreshing} busyAction={busyAction} notice={connectionIssue} progressEvent={progressEvent} selectedPair={selectedPair} onConnect={connectOnce} onDisconnect={() => void disconnect()} onRefresh={() => void refreshServerData()} onServerAction={(method) => void serverAction(method)} onChoosePair={choosePair} onConnected={onConnected} onPage={setPage} /></div><footer className="app-footer"><span>MCSC Desktop · Carbon UI</span><span>Verbindungsprinzip: SSH über lokalen Schlüssel/Agent · kein zusätzlicher Server-Port</span></footer></main>
+        <main className="app-main" id="main-content"><div className="content-wrap"><PageContent page={page} connection={connection} connected={connected} snapshot={snapshot} logs={logs} refreshing={refreshing} busyAction={busyAction} notice={connectionIssue} progressEvent={progressEvent} selectedPair={selectedPair} onConnect={connectOnce} onDisconnect={() => void disconnect()} onRefresh={() => void refreshServerData()} onServerAction={(method) => void serverAction(method)} onChoosePair={choosePair} onConnected={onConnected} onPage={setPage} /></div><footer className="app-footer"><span>MCSC Desktop · Carbon UI</span><span>Verbindungsprinzip: SSH über Schlüssel oder Passwort · kein zusätzlicher Server-Port</span></footer></main>
       </div>
     </Theme>
   );
