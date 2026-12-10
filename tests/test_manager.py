@@ -292,6 +292,24 @@ class ManagerTests(unittest.TestCase):
             self.assertFalse(manager.rcon_is_enabled(profile.slug))
             self.assertFalse(secret_path.exists())
 
+    def test_rcon_can_be_enabled_for_a_fabric_profile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"),
+                metadata=FakeMetadata(),
+                services=FakeServices(),
+                fabric=FakeFabric(),
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("Fabric RCON", server_type="fabric")
+            with patch("minecraft_server_creator.manager.port_available", return_value=True):
+                manager.enable_rcon(profile.slug)
+            properties = read_properties(Path(profile.server_dir) / "server.properties")
+            self.assertEqual(properties["enable-rcon"], "true")
+            self.assertEqual(properties["rcon.ip"], "127.0.0.1")
+            self.assertEqual(properties["rcon.port"], "25575")
+            self.assertTrue(manager.rcon_is_enabled(profile.slug))
+
     def test_rcon_setup_requires_stopped_server_and_nonconflicting_port(self):
         with tempfile.TemporaryDirectory() as temp:
             services = FakeServices(active=True)

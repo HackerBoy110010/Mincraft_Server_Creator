@@ -564,7 +564,7 @@ class ServerManager:
         profile = self.get_profile(selector)
         if self.services.is_active(profile):
             raise ManagerError("RCON kann nur bei gestopptem Server eingerichtet werden.")
-        if profile.server_type != "vanilla":
+        if profile.server_type not in {"vanilla", "fabric"}:
             raise ManagerError("RCON-Konfiguration ist für diesen Servertyp noch nicht auf Kompatibilität geprüft.")
         if profile.ports.java_tcp == DEFAULT_RCON_PORT:
             raise ManagerError(
