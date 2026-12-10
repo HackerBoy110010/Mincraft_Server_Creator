@@ -1,0 +1,40 @@
+name: Repair v0.2.2 updater metadata
+
+on:
+  push:
+    branches:
+      - arena/b56cbe37-mincraft-server-creator
+
+permissions:
+  contents: write
+
+jobs:
+  repair:
+    if: contains(github.event.head_commit.message, '[repair-v0.2.2-updater]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Point the update feed at the published Windows installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf "$work_dir"' EXIT
+          gh release download v0.2.2 \
+            --repo HackerBoy110010/Mincraft_Server_Creator \
+            --pattern latest.yml \
+            --dir "$work_dir"
+          metadata="$work_dir/latest.yml"
+          old_name='MCSC-Dashboard-Setup-0.2.2.exe'
+          actual_name='MCSC.Dashboard.Setup.0.2.2.exe'
+          grep -Fq "$old_name" "$metadata"
+          sed -i 's/MCSC-Dashboard-Setup-0\.2\.2\.exe/MCSC.Dashboard.Setup.0.2.2.exe/g' "$metadata"
+          grep -Fqx "path: $actual_name" "$metadata"
+          grep -Eq '^[[:space:]]*-[[:space:]]*url:[[:space:]]*MCSC\.Dashboard\.Setup\.0\.2\.2\.exe[[:space:]]*$' "$metadata"
+          if grep -Fq "$old_name" "$metadata"; then
+            echo "Stale installer reference remains in latest.yml" >&2
+            exit 1
+          fi
+          gh release upload v0.2.2 "$metadata" \
+            --repo HackerBoy110010/Mincraft_Server_Creator \
+            --clobber

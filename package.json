@@ -45,6 +45,7 @@
       ]
     },
     "nsis": {
+      "artifactName": "MCSC.Dashboard.Setup.${version}.${ext}",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true
