@@ -1,0 +1,105 @@
+name: release-packages
+
+permissions:
+  contents: write
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  python-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.0
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.11"
+      - name: Verify release tag matches the Python package version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          expected = f"v{version}"
+          if os.environ["RELEASE_TAG"] != expected:
+              raise SystemExit(f"Release tag must be {expected}, got {os.environ['RELEASE_TAG']}")
+          PY
+      - name: Install project
+        run: python -m pip install -e .
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Install build frontend
+        run: python -m pip install build
+      - name: Build wheel and source archive
+        run: python -m build
+      - name: Create SHA-256 manifest for the MCSC server updater
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          wheels = sorted(Path("dist").glob("minecraft_server_creator-*-py3-none-any.whl"))
+          if len(wheels) != 1 or wheels[0].name != f"minecraft_server_creator-{version}-py3-none-any.whl":
+              raise SystemExit("Expected exactly one pure-Python MCSC wheel for the project version")
+          wheel = wheels[0]
+          manifest = {
+              "schema_version": 1,
+              "project": "minecraft-server-creator",
+              "version": version,
+              "wheel": wheel.name,
+              "sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+          }
+          Path("dist/mcsc-release-manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8")
+          PY
+      - name: Attach Python packages to the published GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+
+  windows-desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.0
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: "22.12.0"
+          cache: npm
+      - name: Verify release tag matches the desktop app version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          $expected = "v$version"
+          if ($env:RELEASE_TAG -ne $expected) {
+            throw "Release tag must be $expected, got $env:RELEASE_TAG"
+          }
+      - name: Install desktop dependencies
+        run: npm ci
+      - name: Run desktop security tests
+        run: npm run test:desktop
+      - name: Build desktop frontend
+        run: npm run build
+      - name: Build Windows NSIS installer and updater metadata
+        run: npx electron-builder --win nsis --publish never
+      - name: Verify Windows update artifacts
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "release/latest.yml")) { throw "electron-builder did not create release/latest.yml" }
+          $installer = Get-ChildItem "release" -File -Filter "*.exe"
+          if (-not $installer) { throw "Windows installer was not created" }
+          $files = @(Get-ChildItem "release" -File | Where-Object { $_.Name -like "*.exe" -or $_.Name -like "*.exe.blockmap" -or $_.Name -eq "latest.yml" } | ForEach-Object { $_.FullName })
+          if ($files.Count -lt 3) { throw "Expected installer, blockmap and latest.yml; got $($files.Count) artifact(s)" }
+      - name: Attach Windows installer and update metadata to the published GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem "release" -File | Where-Object { $_.Name -like "*.exe" -or $_.Name -like "*.exe.blockmap" -or $_.Name -eq "latest.yml" } | ForEach-Object { $_.FullName })
+          gh release upload "$env:GITHUB_REF_NAME" @files --clobber
