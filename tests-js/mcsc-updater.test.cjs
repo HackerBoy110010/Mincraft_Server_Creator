@@ -75,7 +75,7 @@ test('Content-Length is advisory; actual streamed bytes control progress and the
       respond: () => response(tooLarge, 200, { 'content-length': '1' }),
     },
   ]);
-  const assetUrl = 'https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/download/v0.2.7/';
+  const assetUrl = 'https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/download/v0.2.8/';
   const progress = [];
   const downloaded = await readGithubUrl(`${assetUrl}length-mismatch.whl`, {
     accept: 'application/octet-stream',

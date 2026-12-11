@@ -215,7 +215,7 @@ app.whenReady().then(() => {
         if (result.updated === true) {
           activeBridge = null;
           activeProfile = null;
-          bridge.close();
+          bridge.close(true, 'MCSC wurde aktualisiert. Verbinde das gespeicherte Serverprofil erneut, damit die neue CLI-Version geladen wird.');
         }
         return result;
       } finally {

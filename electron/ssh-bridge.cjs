@@ -549,9 +549,11 @@ class SshBridge {
     }
   }
 
-  close(endClient = true) {
+  close(endClient = true, connectionClosedMessage = null) {
     if (this.closed) return;
+    const wasReady = this.ready;
     this.closed = true;
+    this.ready = false;
     this.rejectPending(new Error('Die SSH-Verbindung wurde geschlossen.'));
     try { if (this.channel) this.channel.close(); } catch { /* The remote may already have exited. */ }
     const client = this.client;
@@ -566,7 +568,9 @@ class SshBridge {
     this.client = null;
     this.passphrase = null;
     this.password = null;
-    this.ready = false;
+    if (wasReady && typeof connectionClosedMessage === 'string' && connectionClosedMessage.trim() && typeof this.onEvent === 'function') {
+      this.onEvent({ event: 'connection.closed', message: connectionClosedMessage });
+    }
   }
 }
 

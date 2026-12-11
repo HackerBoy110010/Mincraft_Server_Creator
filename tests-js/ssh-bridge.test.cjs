@@ -185,19 +185,19 @@ test('remote MCSC update uploads a canonical wheel filename into a private uniqu
   const bridge = Object.create(SshBridge.prototype);
   bridge.execRemoteCommand = async (command, timeoutMs) => {
     commands.push({ command, timeoutMs });
-    return command.includes('MCSC_UPDATE_RESULT:') ? 'MCSC_UPDATE_RESULT:0.2.7\n' : '';
+    return command.includes('MCSC_UPDATE_RESULT:') ? 'MCSC_UPDATE_RESULT:0.2.8\n' : '';
   };
   bridge.uploadRemoteWheel = async (remotePath, wheelBytes) => {
     uploaded = { remotePath, wheelBytes };
   };
 
   const wheelBytes = Buffer.from('verified release wheel bytes');
-  const result = await bridge.installMCSCWheel(wheelBytes, '0.2.7');
+  const result = await bridge.installMCSCWheel(wheelBytes, '0.2.8');
   const remoteDirectory = path.posix.dirname(uploaded.remotePath);
   const directoryPrefix = '/tmp/mcsc-dashboard-update-';
   assert.ok(remoteDirectory.startsWith(directoryPrefix));
   assert.match(remoteDirectory.slice(directoryPrefix.length), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  assert.equal(path.posix.basename(uploaded.remotePath), 'minecraft_server_creator-0.2.7-py3-none-any.whl');
+  assert.equal(path.posix.basename(uploaded.remotePath), 'minecraft_server_creator-0.2.8-py3-none-any.whl');
   assert.deepEqual(uploaded.wheelBytes, wheelBytes);
   assert.equal(commands[0].command, `umask 077 && mkdir -m 700 -- '${remoteDirectory}'`);
   assert.equal(commands[0].timeoutMs, 10_000);
@@ -205,7 +205,28 @@ test('remote MCSC update uploads a canonical wheel filename into a private uniqu
   assert.doesNotMatch(commands[1].command, /--no-index|--no-deps|--force-reinstall|sudo/);
   assert.ok(commands[1].command.includes(`TEMP_WHEEL='${uploaded.remotePath}'`));
   assert.equal(commands[1].timeoutMs, 360_000);
-  assert.deepEqual(result, { version: '0.2.7' });
+  assert.deepEqual(result, { version: '0.2.8' });
+});
+
+test('intentional MCSC update disconnect notifies the dashboard that SSH must reconnect', () => {
+  const events = [];
+  const bridge = Object.create(SshBridge.prototype);
+  bridge.closed = false;
+  bridge.ready = true;
+  bridge.pending = new Map();
+  bridge.channel = { close() {} };
+  bridge.client = { config: { password: 'secret', passphrase: 'secret' }, end() {} };
+  bridge.passphrase = 'secret';
+  bridge.password = 'secret';
+  bridge.onEvent = (event) => events.push(event);
+  const message = 'MCSC wurde aktualisiert. Verbinde das gespeicherte Serverprofil erneut.';
+
+  bridge.close(true, message);
+
+  assert.equal(bridge.ready, false);
+  assert.equal(bridge.closed, true);
+  assert.equal(bridge.client, null);
+  assert.deepEqual(events, [{ event: 'connection.closed', message }]);
 });
 
 test('remote MCSC install info parser requires a valid version and capability flags', async () => {
