@@ -78,14 +78,20 @@ function buildMCSCInfoCommand() {
 }
 
 function buildMCSCInstallCommand(remotePath, targetVersion) {
-  if (!/^\/tmp\/mcsc-dashboard-update-[0-9a-f-]{36}\.whl$/.test(remotePath)) throw new Error('Remote MCSC-Updatepfad ist ungültig.');
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(targetVersion)) throw new Error('MCSC-Zielversion ist ungültig.');
+  if (typeof targetVersion !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(targetVersion)) throw new Error('MCSC-Zielversion ist ungültig.');
+  if (typeof remotePath !== 'string') throw new Error('Remote MCSC-Updatepfad ist ungültig.');
+  const remoteDirectory = path.posix.dirname(remotePath);
+  const directoryMatch = /^\/tmp\/mcsc-dashboard-update-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(remoteDirectory);
+  const expectedWheel = `minecraft_server_creator-${targetVersion}-py3-none-any.whl`;
+  if (!directoryMatch || path.posix.basename(remotePath) !== expectedWheel) throw new Error('Remote MCSC-Updatepfad oder Wheel-Dateiname ist ungültig.');
+  const directory = shellQuote(remoteDirectory);
   const wheel = shellQuote(remotePath);
   const version = shellQuote(targetVersion);
   return [
     MCSC_PYTHON_RESOLVER,
+    `TEMP_DIR=${directory}`,
     `TEMP_WHEEL=${wheel}`,
-    `trap 'rm -f -- "$TEMP_WHEEL"' EXIT HUP INT TERM`,
+    `trap 'rm -rf -- "$TEMP_DIR"' EXIT HUP INT TERM`,
     `"$PYTHON" -c 'import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 42)'`,
     '"$PYTHON" -m pip --version >/dev/null',
     '"$PYTHON" -m pip install --disable-pip-version-check --no-index --no-deps --upgrade --force-reinstall "$TEMP_WHEEL"',
@@ -462,8 +468,10 @@ class SshBridge {
     if (typeof targetVersion !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(targetVersion)) {
       throw new Error('MCSC-Zielversion ist ungültig.');
     }
-    const remotePath = `/tmp/mcsc-dashboard-update-${crypto.randomUUID()}.whl`;
+    const remoteDirectory = `/tmp/mcsc-dashboard-update-${crypto.randomUUID()}`;
+    const remotePath = `${remoteDirectory}/minecraft_server_creator-${targetVersion}-py3-none-any.whl`;
     try {
+      await this.execRemoteCommand(`umask 077 && mkdir -m 700 -- ${shellQuote(remoteDirectory)}`, 10_000);
       await this.uploadRemoteWheel(remotePath, wheelBytes, onProgress);
       const output = await this.execRemoteCommand(buildMCSCInstallCommand(remotePath, targetVersion), 360_000);
       const marker = output.split(/\r?\n/).find((line) => line.startsWith('MCSC_UPDATE_RESULT:'));
@@ -471,7 +479,7 @@ class SshBridge {
       if (version !== targetVersion) throw new Error('Ubuntu hat die installierte MCSC-Version nicht bestätigt.');
       return { version };
     } catch (error) {
-      try { await this.execRemoteCommand(`rm -f -- ${shellQuote(remotePath)}`, 10_000); } catch { /* A remote EXIT trap also removes the temporary wheel. */ }
+      try { await this.execRemoteCommand(`rm -rf -- ${shellQuote(remoteDirectory)}`, 10_000); } catch { /* The remote EXIT trap also removes the temporary directory. */ }
       throw error instanceof Error ? error : new Error(String(error));
     }
   }

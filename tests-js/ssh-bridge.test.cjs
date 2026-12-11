@@ -94,18 +94,18 @@ test('MCSC install discovery only reports the active CLI interpreter, version an
   assert.doesNotMatch(command, /sudo/);
 });
 
-test('remote MCSC installation uses only a validated temporary wheel and the existing venv', () => {
-  const command = buildMCSCInstallCommand(
-    '/tmp/mcsc-dashboard-update-123e4567-e89b-12d3-a456-426614174000.whl',
-    '0.2.0',
-  );
+test('remote MCSC installation uses a valid wheel filename inside a private temporary directory and the existing venv', () => {
+  const remotePath = '/tmp/mcsc-dashboard-update-123e4567-e89b-12d3-a456-426614174000/minecraft_server_creator-0.2.0-py3-none-any.whl';
+  const command = buildMCSCInstallCommand(remotePath, '0.2.0');
   assert.match(command, /--no-index --no-deps --upgrade --force-reinstall/);
   assert.match(command, /sys\.prefix != sys\.base_prefix/);
-  assert.match(command, /trap 'rm -f -- \"\$TEMP_WHEEL\"'/);
+  assert.ok(command.includes(`TEMP_WHEEL='${remotePath}'`));
+  assert.ok(command.includes(`trap 'rm -rf -- "$TEMP_DIR"' EXIT HUP INT TERM`));
   assert.match(command, /MCSC_UPDATE_RESULT:%s/);
   assert.doesNotMatch(command, /sudo|curl|wget/);
-  assert.throws(() => buildMCSCInstallCommand('/tmp/unsafe;touch-owned', '0.2.0'), /Updatepfad ist ungültig/);
-  assert.throws(() => buildMCSCInstallCommand('/tmp/mcsc-dashboard-update-123e4567-e89b-12d3-a456-426614174000.whl', '0.2.0;id'), /Zielversion ist ungültig/);
+  assert.throws(() => buildMCSCInstallCommand('/tmp/unsafe;touch-owned', '0.2.0'), /Updatepfad oder Wheel-Dateiname ist ungültig/);
+  assert.throws(() => buildMCSCInstallCommand('/tmp/mcsc-dashboard-update-123e4567-e89b-12d3-a456-426614174000/minecraft_server_creator-0.2.0-py3-none-any.whl', '0.2.0;id'), /Zielversion ist ungültig/);
+  assert.throws(() => buildMCSCInstallCommand('/tmp/mcsc-dashboard-update-123e4567-e89b-12d3-a456-426614174000/mcsc-dashboard-update.whl', '0.2.0'), /Updatepfad oder Wheel-Dateiname ist ungültig/);
 });
 
 test('remote MCSC wheel upload streams bounded chunks with progress and private exclusive creation', async () => {
@@ -176,6 +176,34 @@ test('bridge progress remains tied to its request until the matching response co
     { event: 'request.complete', id: 1 },
   ]);
   assert.equal(bridge.pending.size, 0);
+});
+
+test('remote MCSC update uploads a canonical wheel filename into a private unique directory', async () => {
+  const commands = [];
+  let uploaded;
+  const bridge = Object.create(SshBridge.prototype);
+  bridge.execRemoteCommand = async (command, timeoutMs) => {
+    commands.push({ command, timeoutMs });
+    return command.includes('MCSC_UPDATE_RESULT:') ? 'MCSC_UPDATE_RESULT:0.2.6\n' : '';
+  };
+  bridge.uploadRemoteWheel = async (remotePath, wheelBytes) => {
+    uploaded = { remotePath, wheelBytes };
+  };
+
+  const wheelBytes = Buffer.from('verified release wheel bytes');
+  const result = await bridge.installMCSCWheel(wheelBytes, '0.2.6');
+  const remoteDirectory = path.posix.dirname(uploaded.remotePath);
+  const directoryPrefix = '/tmp/mcsc-dashboard-update-';
+  assert.ok(remoteDirectory.startsWith(directoryPrefix));
+  assert.match(remoteDirectory.slice(directoryPrefix.length), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.equal(path.posix.basename(uploaded.remotePath), 'minecraft_server_creator-0.2.6-py3-none-any.whl');
+  assert.deepEqual(uploaded.wheelBytes, wheelBytes);
+  assert.equal(commands[0].command, `umask 077 && mkdir -m 700 -- '${remoteDirectory}'`);
+  assert.equal(commands[0].timeoutMs, 10_000);
+  assert.match(commands[1].command, /--no-index --no-deps --upgrade --force-reinstall/);
+  assert.ok(commands[1].command.includes(`TEMP_WHEEL='${uploaded.remotePath}'`));
+  assert.equal(commands[1].timeoutMs, 360_000);
+  assert.deepEqual(result, { version: '0.2.6' });
 });
 
 test('remote MCSC install info parser requires a valid version and capability flags', async () => {
