@@ -97,7 +97,8 @@ test('MCSC install discovery only reports the active CLI interpreter, version an
 test('remote MCSC installation uses a valid wheel filename inside a private temporary directory and the existing venv', () => {
   const remotePath = '/tmp/mcsc-dashboard-update-123e4567-e89b-12d3-a456-426614174000/minecraft_server_creator-0.2.0-py3-none-any.whl';
   const command = buildMCSCInstallCommand(remotePath, '0.2.0');
-  assert.match(command, /--no-index --no-deps --upgrade --force-reinstall/);
+  assert.match(command, /pip --isolated install --disable-pip-version-check --no-cache-dir --index-url https:\/\/pypi\.org\/simple --only-binary=:all: --upgrade/);
+  assert.doesNotMatch(command, /--no-index|--no-deps|--force-reinstall/);
   assert.match(command, /sys\.prefix != sys\.base_prefix/);
   assert.ok(command.includes(`TEMP_WHEEL='${remotePath}'`));
   assert.ok(command.includes(`trap 'rm -rf -- "$TEMP_DIR"' EXIT HUP INT TERM`));
@@ -184,26 +185,27 @@ test('remote MCSC update uploads a canonical wheel filename into a private uniqu
   const bridge = Object.create(SshBridge.prototype);
   bridge.execRemoteCommand = async (command, timeoutMs) => {
     commands.push({ command, timeoutMs });
-    return command.includes('MCSC_UPDATE_RESULT:') ? 'MCSC_UPDATE_RESULT:0.2.6\n' : '';
+    return command.includes('MCSC_UPDATE_RESULT:') ? 'MCSC_UPDATE_RESULT:0.2.7\n' : '';
   };
   bridge.uploadRemoteWheel = async (remotePath, wheelBytes) => {
     uploaded = { remotePath, wheelBytes };
   };
 
   const wheelBytes = Buffer.from('verified release wheel bytes');
-  const result = await bridge.installMCSCWheel(wheelBytes, '0.2.6');
+  const result = await bridge.installMCSCWheel(wheelBytes, '0.2.7');
   const remoteDirectory = path.posix.dirname(uploaded.remotePath);
   const directoryPrefix = '/tmp/mcsc-dashboard-update-';
   assert.ok(remoteDirectory.startsWith(directoryPrefix));
   assert.match(remoteDirectory.slice(directoryPrefix.length), /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-  assert.equal(path.posix.basename(uploaded.remotePath), 'minecraft_server_creator-0.2.6-py3-none-any.whl');
+  assert.equal(path.posix.basename(uploaded.remotePath), 'minecraft_server_creator-0.2.7-py3-none-any.whl');
   assert.deepEqual(uploaded.wheelBytes, wheelBytes);
   assert.equal(commands[0].command, `umask 077 && mkdir -m 700 -- '${remoteDirectory}'`);
   assert.equal(commands[0].timeoutMs, 10_000);
-  assert.match(commands[1].command, /--no-index --no-deps --upgrade --force-reinstall/);
+  assert.match(commands[1].command, /--index-url https:\/\/pypi\.org\/simple --only-binary=:all: --upgrade/);
+  assert.doesNotMatch(commands[1].command, /--no-index|--no-deps|--force-reinstall|sudo/);
   assert.ok(commands[1].command.includes(`TEMP_WHEEL='${uploaded.remotePath}'`));
   assert.equal(commands[1].timeoutMs, 360_000);
-  assert.deepEqual(result, { version: '0.2.6' });
+  assert.deepEqual(result, { version: '0.2.7' });
 });
 
 test('remote MCSC install info parser requires a valid version and capability flags', async () => {

@@ -27,7 +27,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 ### Windows herunterladen, installieren und aktualisieren
 
-Im [GitHub-Release v0.2.6](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.6) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.6.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
+Im [GitHub-Release v0.2.7](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.7) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.7.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
 
 Zum Bauen aus dem Quellcode brauchst du unter Windows Git sowie Node.js 22.12+ (oder 20.19+). In PowerShell im Projektordner:
 
@@ -40,9 +40,15 @@ Der NSIS-Installer wird im Ordner `release/` erzeugt. Der aktuelle Arbeitsbranch
 
 ### MCSC-CLI auf Ubuntu aktualisieren
 
-Nach einer SSH-Verbindung kannst du unter **Serveroptionen → MCSC auf Ubuntu aktualisieren** nach dem neuesten stabilen MCSC-Release suchen. Nach deiner Bestätigung lädt die Desktop-App das offizielle Python-Wheel herunter, prüft SHA-256 und überträgt es über die bestehende SSH-Verbindung. Auf Ubuntu wird ausschließlich die aktive MCSC-Installation in einer virtuellen Python-Umgebung mit `pip` aktualisiert — ohne `sudo`, ohne zusätzlichen Netzwerkport und ohne Downloadzugriff des Servers auf GitHub. Die Minecraft-Serverdateien, Welten, Mods und laufende systemd-Dienste werden nicht geändert. Danach trennt die App die SSH-Bridge; verbinde erneut, damit die neue MCSC-Version geladen wird.
+Nach einer SSH-Verbindung kannst du unter **Serveroptionen → MCSC auf Ubuntu aktualisieren** nach dem neuesten stabilen MCSC-Release suchen. Nach deiner Bestätigung lädt die Desktop-App das offizielle Python-Wheel herunter, prüft dessen SHA-256 und überträgt es über die bestehende SSH-Verbindung. Auf Ubuntu wird ausschließlich die aktive MCSC-Installation in einer virtuellen Python-Umgebung mit `pip` aktualisiert — ohne `sudo` und ohne zusätzlichen Netzwerkport. Fehlende, im Wheel deklarierte Abhängigkeiten bezieht `pip` ausschließlich über `https://pypi.org/simple` und nur als Wheels; dafür benötigt Ubuntu HTTPS-Zugriff auf PyPI, aber keinen GitHub-Downloadzugriff. Die Minecraft-Serverdateien, Welten, Mods und laufende systemd-Dienste werden nicht geändert. Danach trennt die App die SSH-Bridge; verbinde erneut, damit die neue MCSC-Version geladen wird.
 
-Globale Python-Installationen werden absichtlich nicht automatisch überschrieben. Die Windows-App benötigt Zugriff auf GitHub; Ubuntu braucht für dieses Update nur die bestehende SSH-Verbindung und selbst keinen GitHub-Downloadzugriff. Die aktive CLI muss in einer `venv` mit `pip` liegen. Für den ersten öffentlichen Release oder eine Installation außerhalb einer `venv` ist weiterhin eine manuelle Aktualisierung erforderlich. Ein Release muss mit demselben `vX.Y.Z`-Tag sowohl die Desktop-App als auch das Python-Paket veröffentlichen.
+Globale Python-Installationen werden absichtlich nicht automatisch überschrieben. Die Windows-App benötigt Zugriff auf GitHub; die aktive CLI muss in einer `venv` mit `pip` liegen. Für den ersten öffentlichen Release oder eine Installation außerhalb einer `venv` ist weiterhin eine manuelle Aktualisierung erforderlich. Ein Release muss mit demselben `vX.Y.Z`-Tag sowohl die Desktop-App als auch das Python-Paket veröffentlichen.
+
+Wenn eine bestehende CLI nach einem Update mit `ModuleNotFoundError: No module named 'yaml'` startet, kannst du die fehlende Abhängigkeit ausschließlich in der MCSC-venv reparieren:
+
+```bash
+"$HOME/.venvs/mcsc-beta/bin/python" -m pip --isolated install --index-url https://pypi.org/simple --only-binary=:all: 'PyYAML>=6.0,<7'
+```
 
 Beim Verbindungsformular werden Anzeigename, SSH-Alias/Host, Ubuntu-Benutzer, SSH-Port, MCSC-Profil, Serverpfad und SSH-Anmeldemethode (Agent/Schlüsseldatei oder Passwort) hinterlegt. Passwörter und Schlüssel-Passphrasen werden nie gespeichert; sie müssen bei einer neuen Passwortanmeldung erneut eingegeben werden. Der bekannte Profilpfad `/home/erik/MinecraftServers/eriks-server` ist vorausgefüllt. Keine IP-Adresse, Schlüsseldatei, Passphrase oder Zugangsdaten in den Chat einfügen.
 

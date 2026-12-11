@@ -94,7 +94,7 @@ function buildMCSCInstallCommand(remotePath, targetVersion) {
     `trap 'rm -rf -- "$TEMP_DIR"' EXIT HUP INT TERM`,
     `"$PYTHON" -c 'import sys; raise SystemExit(0 if sys.prefix != sys.base_prefix else 42)'`,
     '"$PYTHON" -m pip --version >/dev/null',
-    '"$PYTHON" -m pip install --disable-pip-version-check --no-index --no-deps --upgrade --force-reinstall "$TEMP_WHEEL"',
+    '"$PYTHON" -m pip --isolated install --disable-pip-version-check --no-cache-dir --index-url https://pypi.org/simple --only-binary=:all: --upgrade "$TEMP_WHEEL"',
     'INSTALLED_VERSION="$("$PYTHON" -c \'from importlib.metadata import version; print(version("minecraft-server-creator"))\')"',
     `if [ "$INSTALLED_VERSION" != ${version} ]; then printf "Unerwartete installierte Version: %s\\n" "$INSTALLED_VERSION" >&2; exit 1; fi`,
     'printf "MCSC_UPDATE_RESULT:%s\\n" "$INSTALLED_VERSION"',
