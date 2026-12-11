@@ -5,6 +5,7 @@ const path = require('node:path');
 const { createDesktopUpdater } = require('./app-updater.cjs');
 const { applyRemoteMCSCUpdate, checkRemoteMCSCUpdate } = require('./mcsc-updater.cjs');
 const { LocalDownloadStore } = require('./download-store.cjs');
+const { validateSshCredentials } = require('./ssh-auth.cjs');
 const { SshBridge } = require('./ssh-bridge.cjs');
 
 const APP_NAME = 'MCSC Dashboard';
@@ -52,7 +53,7 @@ function validateProfile(candidate) {
   if (!serverPath.startsWith('/') || serverPath.length > 1024 || serverPath.split('/').includes('..') || /[\u0000-\u001f\u007f]/.test(serverPath)) {
     throw new Error('Der Serverpfad muss absolut sein und darf keine Steuerzeichen oder .. enthalten.');
   }
-  if (!['system-agent', 'key-file'].includes(keySource)) throw new Error('Die SSH-Schlüsselauswahl ist ungültig.');
+  if (!['system-agent', 'key-file', 'password'].includes(keySource)) throw new Error('Die SSH-Anmeldemethode ist ungültig.');
   if (keySource === 'key-file') {
     if (!path.isAbsolute(keyPath)) throw new Error('Wähle eine absolute lokale Schlüsseldatei aus.');
     let info;
@@ -100,13 +101,13 @@ async function beginLocalDownload(fileName, size, sha256) {
   });
 }
 
-async function connectToServer(candidate, passphrase) {
+async function connectToServer(candidate, credentials) {
   let profile;
-  if (passphrase !== undefined && (typeof passphrase !== 'string' || passphrase.length > 4096)) {
-    return { ok: false, error: 'Die Schlüssel-Passphrase ist ungültig oder zu lang.' };
-  }
+  let secrets;
   try {
+    // validateProfile returns an allowlisted profile; credentials remain separate and are never written to disk.
     profile = validateProfile(candidate);
+    secrets = validateSshCredentials(credentials, profile.keySource);
     saveConnection(profile);
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'Verbindungsprofil ist ungültig.' };
@@ -121,7 +122,8 @@ async function connectToServer(candidate, passphrase) {
     profile,
     userDataPath: app.getPath('userData'),
     parentWindow: mainWindow,
-    passphrase,
+    passphrase: secrets.keyPassphrase,
+    password: secrets.password,
     onEvent: (event) => mainWindow?.webContents.send('mcsc:bridge:event', event),
   });
   try {
@@ -203,7 +205,7 @@ app.whenReady().then(() => {
       return result;
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Profil konnte nicht gespeichert werden.' }; }
   });
-  ipcMain.handle('mcsc:connection:connect', (_event, profile, passphrase) => connectToServer(profile, passphrase));
+  ipcMain.handle('mcsc:connection:connect', (_event, profile, credentials) => connectToServer(profile, credentials));
   ipcMain.handle('mcsc:bridge:request', async (_event, method, params = {}) => {
     if (!activeBridge) throw new Error('Es besteht keine SSH-Verbindung. Verbinde zuerst das gespeicherte Serverprofil.');
     if (!activeProfile) throw new Error('Das verbundene lokale Profil fehlt.');

@@ -21,6 +21,7 @@
 .simple-record-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .simple-record-list li, .trash-list li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 8px 0; border-top: 1px solid var(--cds-border-subtle-01); }
 .simple-record-list li > span, .trash-list li > span { min-width: 0; }
+.installed-row-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .simple-record-list strong, .simple-record-list small, .trash-list strong, .trash-list small { display: block; }
 .simple-record-list strong, .trash-list strong { font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
 .simple-record-list small, .trash-list small { margin-top: 3px; color: var(--cds-text-secondary); font-size: 10px; overflow-wrap: anywhere; }
@@ -37,6 +38,15 @@
 .settings-preview-list { margin-bottom: 18px; }
 .settings-preview-list .cds--tag { margin: 0; }
 .settings-footnote { margin-bottom: 15px; }
+.version-update-card > .cds--select { margin-bottom: 12px; }
+.version-update-card > .cds--btn { margin-top: 6px; }
+.geyser-settings-tile { display: grid; gap: 14px; }
+.geyser-settings-group { display: grid; gap: 12px; padding-top: 6px; }
+.geyser-settings-group h3 { margin: 0; font-size: 14px; font-weight: 500; }
+.section-title-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.geyser-toggle-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.geyser-advanced-editor { display: grid; gap: 12px; padding-top: 12px; border-top: 1px solid var(--cds-border-subtle-01); }
+.geyser-advanced-editor textarea { min-height: 360px; font-family: 'IBM Plex Mono', Consolas, monospace; font-size: 11px; line-height: 1.55; }
 
 .file-manager-tile { position: relative; min-height: 320px; overflow: hidden; }
 .file-manager-tile--dragging { outline: 2px dashed var(--cds-interactive); outline-offset: -5px; }
@@ -87,7 +97,7 @@
 .bridge-progress small { justify-self: end; color: var(--cds-text-secondary); font-size: 10px; }
 
 @media (max-width: 900px) {
-  .players-management-grid, .settings-update-grid { grid-template-columns: 1fr; }
+  .players-management-grid, .settings-update-grid, .geyser-toggle-grid { grid-template-columns: 1fr; }
   .player-add-form { grid-template-columns: 1fr 1fr; }
   .player-add-form .cds--btn { grid-column: 1 / -1; justify-self: start; }
   .file-toolbar-actions { width: 100%; justify-content: flex-start; }

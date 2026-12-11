@@ -1,4 +1,9 @@
-export type KeySource = 'system-agent' | 'key-file';
+export type KeySource = 'system-agent' | 'key-file' | 'password';
+
+export interface SshCredentials {
+  password?: string;
+  keyPassphrase?: string;
+}
 
 export interface ConnectionProfile {
   label: string;
@@ -15,6 +20,7 @@ export interface BridgeEvent {
   event: string;
   id?: string | number;
   data?: Record<string, unknown>;
+  message?: string;
 }
 
 export interface BridgeConnectionResult {
@@ -48,7 +54,7 @@ export interface DesktopBridge {
   readonly platform: string;
   getConnection(): Promise<ConnectionProfile | null>;
   saveConnection(profile: ConnectionProfile): Promise<{ ok: boolean; error?: string }>;
-  connectToServer(profile: ConnectionProfile, passphrase?: string): Promise<BridgeConnectionResult>;
+  connectToServer(profile: ConnectionProfile, credentials?: SshCredentials): Promise<BridgeConnectionResult>;
   request<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T>;
   disconnect(): Promise<{ ok: boolean }>;
   onBridgeEvent(listener: (event: BridgeEvent) => void): () => void;

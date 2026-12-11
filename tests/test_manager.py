@@ -1,6 +1,8 @@
+import json
 import os
 import stat
 import tarfile
+import zipfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,8 +22,11 @@ class FakeMetadata:
     def latest_release(self):
         return "1.21.4"
 
+    def known_versions(self, *, include_snapshots=False):
+        return ["1.21.4", "1.21.1", "1.20.1"]
+
     def version_info(self, version):
-        return {"javaVersion": {"majorVersion": 21}}
+        return {"id": version, "javaVersion": {"majorVersion": 21}}
 
     def install_vanilla(self, version, server_dir):
         target = Path(server_dir) / "server.jar"
@@ -30,10 +35,23 @@ class FakeMetadata:
 
 
 class FakeFabric:
-    def install(self, version, version_info, server_dir):
+    def loader_versions(self, version):
+        return ["0.18.1", "0.17.3"] if version == "1.21.4" else ["0.17.3", "0.16.9"]
+
+    def install(self, version, version_info, server_dir, *, loader_version=None):
         target = Path(server_dir) / "server.jar"
-        target.write_bytes(b"fake Fabric server jar")
-        return LoaderInstallResult("0.18.1", "jar", "server.jar")
+        if loader_version is None:
+            target.write_bytes(b"fake Fabric server jar")
+            selected = "0.18.1"
+        else:
+            with zipfile.ZipFile(target, "w") as archive:
+                archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\\n")
+            selected = loader_version
+            (Path(server_dir) / "minecraft-version.json").write_text(json.dumps(version_info), encoding="utf-8")
+            (Path(server_dir) / "fabric-loader.json").write_text(
+                json.dumps({"minecraft_version": version, "loader_version": selected}), encoding="utf-8"
+            )
+        return LoaderInstallResult(selected, "jar", "server.jar")
 
 
 class FakeRuntime:
@@ -292,6 +310,24 @@ class ManagerTests(unittest.TestCase):
             self.assertFalse(manager.rcon_is_enabled(profile.slug))
             self.assertFalse(secret_path.exists())
 
+    def test_rcon_can_be_enabled_for_a_fabric_profile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"),
+                metadata=FakeMetadata(),
+                services=FakeServices(),
+                fabric=FakeFabric(),
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("Fabric RCON", server_type="fabric")
+            with patch("minecraft_server_creator.manager.port_available", return_value=True):
+                manager.enable_rcon(profile.slug)
+            properties = read_properties(Path(profile.server_dir) / "server.properties")
+            self.assertEqual(properties["enable-rcon"], "true")
+            self.assertEqual(properties["rcon.ip"], "127.0.0.1")
+            self.assertEqual(properties["rcon.port"], "25575")
+            self.assertTrue(manager.rcon_is_enabled(profile.slug))
+
     def test_rcon_setup_requires_stopped_server_and_nonconflicting_port(self):
         with tempfile.TemporaryDirectory() as temp:
             services = FakeServices(active=True)
@@ -390,6 +426,124 @@ class ManagerTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ManagerError, "Bedrock-Port"):
                 manager.prepare_geyser_install(no_bedrock.slug)
+
+    def test_fabric_version_change_requires_verified_full_backup_and_updates_profile_atomically(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"),
+                metadata=FakeMetadata(),
+                fabric=FakeFabric(),
+                runtimes=FakeRuntime(),
+                services=FakeServices(),
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("Fabric upgrade", server_type="fabric")
+            server_dir = Path(profile.server_dir)
+            old_jar = (server_dir / "server.jar").read_bytes()
+            (server_dir / "world").mkdir()
+            (server_dir / "world" / "marker.dat").write_bytes(b"world data")
+
+            options = manager.server_version_options(profile.slug, "1.21.1")
+            self.assertEqual(options["selected_minecraft_version"], "1.21.1")
+            self.assertEqual(options["fabric_loader_versions"], ["0.17.3", "0.16.9"])
+            messages = []
+            result = manager.update_server_version(
+                profile.slug,
+                "1.21.1",
+                loader_version="0.16.9",
+                progress=messages.append,
+            )
+
+            updated = manager.get_profile(profile.slug)
+            self.assertEqual(updated.minecraft_version, "1.21.1")
+            self.assertEqual(updated.loader_version, "0.16.9")
+            self.assertTrue(zipfile.is_zipfile(server_dir / "server.jar"))
+            self.assertEqual(json.loads((server_dir / "fabric-loader.json").read_text())["loader_version"], "0.16.9")
+            self.assertEqual(result["backup_path"], Path(result["backup_path"]).as_posix())
+            archive_path = server_dir / result["backup_path"]
+            self.assertTrue(archive_path.is_file())
+            with tarfile.open(archive_path, "r:gz") as archive:
+                self.assertEqual(archive.extractfile("server.jar").read(), old_jar)
+                self.assertEqual(archive.extractfile("world/marker.dat").read(), b"world data")
+            self.assertTrue(any("prüfe das erzeugte Archiv" in message for message in messages))
+            self.assertFalse(manager.services.is_active(updated))
+
+    def test_vanilla_minecraft_version_change_uses_mandatory_backup_and_replaces_only_launcher_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            metadata = FakeMetadata()
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"),
+                metadata=metadata,
+                runtimes=FakeRuntime(),
+                services=FakeServices(),
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("Vanilla upgrade")
+            server_dir = Path(profile.server_dir)
+            old_jar = (server_dir / "server.jar").read_bytes()
+
+            def install_new_vanilla(version, destination):
+                info = metadata.version_info(version)
+                with zipfile.ZipFile(Path(destination) / "server.jar", "w") as archive:
+                    archive.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\\n")
+                (Path(destination) / "minecraft-version.json").write_text(json.dumps(info), encoding="utf-8")
+                return info, Path(destination) / "server.jar"
+
+            with patch.object(metadata, "install_vanilla", side_effect=install_new_vanilla):
+                result = manager.update_server_version(profile.slug, "1.21.1")
+
+            self.assertEqual(manager.get_profile(profile.slug).minecraft_version, "1.21.1")
+            self.assertTrue(zipfile.is_zipfile(server_dir / "server.jar"))
+            archive_path = server_dir / result["backup_path"]
+            with tarfile.open(archive_path, "r:gz") as archive:
+                self.assertEqual(archive.extractfile("server.jar").read(), old_jar)
+            self.assertFalse((server_dir / "fabric-loader.json").exists())
+
+    def test_version_change_aborts_without_backup_when_server_is_running(self):
+        with tempfile.TemporaryDirectory() as temp:
+            services = FakeServices(active=True)
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"),
+                metadata=FakeMetadata(),
+                fabric=FakeFabric(),
+                runtimes=FakeRuntime(),
+                services=services,
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("Active upgrade", server_type="fabric")
+            server_dir = Path(profile.server_dir)
+            original_jar = (server_dir / "server.jar").read_bytes()
+
+            with self.assertRaisesRegex(ManagerError, "gestoppt"):
+                manager.update_server_version(profile.slug, "1.21.1", loader_version="0.17.3")
+
+            self.assertEqual((server_dir / "server.jar").read_bytes(), original_jar)
+            self.assertEqual(manager.get_profile(profile.slug).minecraft_version, "1.21.4")
+            self.assertFalse(list((server_dir / "backups").glob("*.tar.gz")))
+
+    def test_failed_profile_save_rolls_back_launcher_and_metadata_but_keeps_backup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"),
+                metadata=FakeMetadata(),
+                fabric=FakeFabric(),
+                runtimes=FakeRuntime(),
+                services=FakeServices(),
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("Rollback upgrade", server_type="fabric")
+            server_dir = Path(profile.server_dir)
+            old_jar = (server_dir / "server.jar").read_bytes()
+            original_save = manager.save
+
+            with patch.object(manager, "save", side_effect=[OSError("simulated config write failure"), original_save]):
+                with self.assertRaisesRegex(ManagerError, "wiederhergestellt"):
+                    manager.update_server_version(profile.slug, "1.21.1", loader_version="0.17.3")
+
+            self.assertEqual((server_dir / "server.jar").read_bytes(), old_jar)
+            self.assertEqual(manager.get_profile(profile.slug).minecraft_version, "1.21.4")
+            self.assertEqual(manager.get_profile(profile.slug).loader_version, "0.18.1")
+            self.assertTrue(list((server_dir / "backups").glob("*.tar.gz")))
 
     def test_backup_reports_live_progress_and_excludes_logs_and_old_backups(self):
         with tempfile.TemporaryDirectory() as temp:

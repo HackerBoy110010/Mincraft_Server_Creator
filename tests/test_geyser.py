@@ -163,5 +163,35 @@ class GeyserInstallerTests(unittest.TestCase):
             GeyserInstaller._patch_bedrock_settings("bedrock:\n  port: 1\nbedrock:\n  port: 2\n", 19132)
 
 
+    def test_curated_configuration_update_validates_yaml_and_preserves_comments_and_unknown_options(self):
+        text = (
+            "java:\n  auth-type: online # keep this comment\n"
+            "motd:\n  primary-motd: Old name\n  passthrough-motd: false\n"
+            "gameplay:\n  block-legacy-codes: true\n  command-suggestions: true\n"
+            "custom-option:\n  nested: keep\n"
+        )
+        parsed = GeyserInstaller.parse_configuration(text)
+        settings = GeyserInstaller.settings_from_configuration(parsed)
+        self.assertEqual(settings["auth_type"], "online")
+        self.assertTrue(settings["block_legacy_codes"])
+        updated = GeyserInstaller.patch_configuration_settings(
+            text,
+            {"auth_type": "floodgate", "primary_motd": "Friends #1", "block_legacy_codes": False},
+        )
+        self.assertIn('auth-type: "floodgate"  # keep this comment', updated)
+        self.assertIn('primary-motd: "Friends #1"', updated)
+        self.assertIn("custom-option:\n  nested: keep", updated)
+        self.assertFalse(GeyserInstaller.parse_configuration(updated)["gameplay"]["block-legacy-codes"])
+
+    def test_advanced_configuration_rejects_duplicate_keys_invalid_yaml_and_wrong_root(self):
+        with self.assertRaisesRegex(GeyserError, "ungültiges YAML"):
+            GeyserInstaller.parse_configuration("bedrock:\n  port: 19132\n  port: 19133\n")
+        with self.assertRaisesRegex(GeyserError, "ungültiges YAML"):
+            GeyserInstaller.parse_configuration("bedrock: [\n")
+        with self.assertRaisesRegex(GeyserError, "YAML-Objekt"):
+            GeyserInstaller.parse_configuration("- not\n- a\n- mapping\n")
+        with self.assertRaisesRegex(GeyserError, "Auth"):
+            GeyserInstaller.patch_configuration_settings("java:\n  auth-type: online\n", {"auth_type": "invalid"})
+
 if __name__ == "__main__":
     unittest.main()

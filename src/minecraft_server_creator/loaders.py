@@ -139,17 +139,46 @@ def _write_metadata(server_dir: Path, filename: str, data: dict[str, Any]) -> No
 class FabricInstaller:
     """Install Fabric's official unattended server launcher jar for one Minecraft version."""
 
-    def install(
-        self, minecraft_version: str, version_info: dict[str, Any], server_dir: str | Path
-    ) -> LoaderInstallResult:
+    MINIMUM_LOADER_VERSION = (0, 12, 0)
+
+    def loader_versions(self, minecraft_version: str) -> list[str]:
         encoded_game = quote(minecraft_version, safe="")
         loader_records = _fetch_json(f"{FABRIC_META_URL}/loader/{encoded_game}")
-        loader_version = _select_stable_version(
-            loader_records,
-            nested_key="loader",
-            minimum=(0, 12, 0),
-            label="Loader",
-        )
+        if not isinstance(loader_records, list):
+            raise LoaderInstallError("Fabric lieferte keine gültige Loader-Versionsliste.")
+        versions: list[str] = []
+        for record in loader_records:
+            loader = record.get("loader") if isinstance(record, dict) else None
+            version = loader.get("version") if isinstance(loader, dict) else None
+            if (
+                loader.get("stable") is True
+                and isinstance(version, str)
+                and re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}(?:[+-][A-Za-z0-9.]+)?", version)
+                and _version_key(version) >= self.MINIMUM_LOADER_VERSION
+                and version not in versions
+            ):
+                versions.append(version)
+        if not versions:
+            minimum_text = ".".join(map(str, self.MINIMUM_LOADER_VERSION))
+            raise LoaderInstallError(f"Keine stabile Fabric-Loader-Version ab {minimum_text} ist verfügbar.")
+        return versions
+
+    def install(
+        self,
+        minecraft_version: str,
+        version_info: dict[str, Any],
+        server_dir: str | Path,
+        *,
+        loader_version: str | None = None,
+    ) -> LoaderInstallResult:
+        versions = self.loader_versions(minecraft_version)
+        if loader_version is None:
+            loader_version = versions[0]
+        elif loader_version not in versions:
+            raise LoaderInstallError(
+                f"Fabric-Loader {loader_version} ist für Minecraft {minecraft_version} nicht als stabiler Build verfügbar."
+            )
+        encoded_game = quote(minecraft_version, safe="")
         installer_records = _fetch_json(f"{FABRIC_META_URL}/installer")
         installer_version = _select_stable_version(
             installer_records,

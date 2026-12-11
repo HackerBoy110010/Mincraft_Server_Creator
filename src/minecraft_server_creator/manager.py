@@ -11,6 +11,7 @@ from pathlib import Path
 import tempfile
 import time
 import uuid
+import zipfile
 from typing import BinaryIO, Callable, Iterator
 from urllib.parse import urlsplit
 
@@ -271,6 +272,246 @@ class ServerManager:
             if temp_dir.exists():
                 shutil.rmtree(temp_dir, ignore_errors=True)
             raise
+
+    def server_version_options(self, selector: str, minecraft_version: str | None = None) -> dict[str, object]:
+        profile = self.get_profile(selector)
+        if profile.server_type not in {"vanilla", "fabric"}:
+            raise ManagerError("Versionswechsel wird derzeit nur für Vanilla- und Fabric-Profile unterstützt.")
+        try:
+            versions = self.metadata.known_versions(include_snapshots=False)
+            if not versions:
+                raise ManagerError("Es wurden keine stabilen Minecraft-Versionen gefunden.")
+            selected = minecraft_version or profile.minecraft_version
+            if selected not in versions:
+                selected = versions[0]
+            loader_versions = self.fabric.loader_versions(selected) if profile.server_type == "fabric" else []
+        except ManagerError:
+            raise
+        except Exception as exc:
+            raise ManagerError(f"Versionsoptionen konnten nicht geladen werden: {exc}") from exc
+        return {
+            "server_type": profile.server_type,
+            "current_minecraft_version": profile.minecraft_version,
+            "current_loader_version": profile.loader_version,
+            "minecraft_versions": versions,
+            "selected_minecraft_version": selected,
+            "fabric_loader_versions": loader_versions,
+        }
+
+    def update_server_version(
+        self,
+        selector: str,
+        minecraft_version: str,
+        *,
+        loader_version: str | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> dict[str, object]:
+        if not isinstance(minecraft_version, str) or not minecraft_version.strip():
+            raise ManagerError("Wähle eine stabile Minecraft-Version aus.")
+        config = self.load()
+        profile = config.find_profile(selector)
+        if profile.server_type not in {"vanilla", "fabric"}:
+            raise ManagerError("Versionswechsel wird derzeit nur für Vanilla- und Fabric-Profile unterstützt.")
+        if self.services.is_active(profile):
+            raise ManagerError("Der Server muss vor dem Versionswechsel sicher gestoppt sein.")
+
+        old_minecraft_version = profile.minecraft_version
+        old_loader_version = profile.loader_version
+        try:
+            stable_versions = set(self.metadata.known_versions(include_snapshots=False))
+            target_version = self.metadata.resolve_version(minecraft_version.strip())
+            if target_version not in stable_versions:
+                raise ManagerError("Für Versionswechsel sind nur stabile Minecraft-Releases zulässig.")
+            version_info = self.metadata.version_info(target_version)
+        except ManagerError:
+            raise
+        except Exception as exc:
+            raise ManagerError(f"Minecraft-Version konnte nicht vorbereitet werden: {exc}") from exc
+        if version_info.get("id") not in (None, target_version):
+            raise ManagerError("Die offiziellen Minecraft-Metadaten passen nicht zur gewählten Version.")
+        raw_java_major = version_info.get("javaVersion", {}).get("majorVersion")
+        if isinstance(raw_java_major, bool) or not isinstance(raw_java_major, int) or raw_java_major < 8:
+            raise ManagerError(f"Die benötigte Java-Version für Minecraft {target_version} ist unbekannt.")
+        java_major = raw_java_major
+
+        selected_loader: str | None = None
+        if profile.server_type == "fabric":
+            try:
+                available_loaders = self.fabric.loader_versions(target_version)
+            except Exception as exc:
+                raise ManagerError(f"Fabric-Loader-Versionen konnten nicht geladen werden: {exc}") from exc
+            selected_loader = loader_version
+            if selected_loader is None and target_version == old_minecraft_version and old_loader_version in available_loaders:
+                selected_loader = old_loader_version
+            if selected_loader is None:
+                selected_loader = available_loaders[0]
+            if selected_loader not in available_loaders:
+                raise ManagerError(f"Fabric-Loader {selected_loader} ist für Minecraft {target_version} nicht verfügbar.")
+        elif loader_version is not None:
+            raise ManagerError("Eine Fabric-Loader-Version kann nur für Fabric-Profile gewählt werden.")
+
+        if target_version == old_minecraft_version and selected_loader == old_loader_version:
+            return {
+                "updated": False,
+                "minecraft_version": old_minecraft_version,
+                "loader_version": old_loader_version,
+                "java_major": profile.java_major,
+                "backup_path": None,
+                "detail": "Das Profil verwendet bereits diese Minecraft- und Loader-Version.",
+            }
+
+        raw_root = Path(profile.server_dir).expanduser()
+        if raw_root.is_symlink() or not raw_root.is_dir():
+            raise ManagerError("Der Serverordner fehlt oder ist ein symbolischer Link; Versionswechsel wurde abgebrochen.")
+        root = raw_root.resolve(strict=True)
+        server_jar = root / "server.jar"
+        if server_jar.is_symlink() or not server_jar.is_file():
+            raise ManagerError("Die vorhandene server.jar fehlt oder ist unsicher; Versionswechsel wurde abgebrochen.")
+        target_names = ["server.jar", "minecraft-version.json"]
+        if profile.server_type == "fabric":
+            target_names.append("fabric-loader.json")
+        for name in target_names:
+            target = root / name
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                raise ManagerError(f"Die Versionsdatei {name} fehlt als reguläre Datei oder ist unsicher.")
+
+        if progress:
+            progress(f"Bereite {profile.server_type} für Minecraft {target_version} vor …")
+        try:
+            self.runtimes.ensure(java_major)
+        except Exception as exc:
+            raise ManagerError(f"Java {java_major} konnte nicht vorbereitet werden: {exc}") from exc
+
+        backup_path: Path | None = None
+        stage_parent = root.parent
+        try:
+            with tempfile.TemporaryDirectory(prefix=f".mcsc-{profile.slug}-version-", dir=stage_parent) as temporary:
+                stage_dir = Path(temporary) / "staged"
+                stage_dir.mkdir(mode=0o700)
+                if profile.server_type == "fabric":
+                    install = self.fabric.install(
+                        target_version,
+                        version_info,
+                        stage_dir,
+                        loader_version=selected_loader,
+                    )
+                    if install.loader_version != selected_loader:
+                        raise ManagerError("Der geladene Fabric-Launcher passt nicht zur ausgewählten Loader-Version.")
+                else:
+                    self.metadata.install_vanilla(target_version, stage_dir)
+
+                for name in target_names:
+                    staged = stage_dir / name
+                    if staged.is_symlink() or not staged.is_file():
+                        raise ManagerError(f"Die neue Versionsdatei {name} wurde nicht sicher erzeugt.")
+                if not zipfile.is_zipfile(stage_dir / "server.jar"):
+                    raise ManagerError("Der neue Server-Launcher ist kein gültiges JAR-Archiv.")
+
+                candidate = ServerProfile.from_dict(profile.to_dict())
+                candidate.server_dir = str(stage_dir)
+                candidate.minecraft_version = target_version
+                candidate.java_major = java_major
+                candidate.loader_version = selected_loader
+                candidate.launch_mode = "jar"
+                candidate.launch_target = "server.jar"
+                try:
+                    validate_profile_launch(candidate)
+                except LaunchConfigurationError as exc:
+                    raise ManagerError(f"Der vorbereitete Server-Launcher ist ungültig: {exc}") from exc
+
+                if progress:
+                    progress("Erstelle das vorgeschriebene vollständige Profil-Backup …")
+                backup_path = self.backup(profile.slug, progress=progress)
+                backup_relative = backup_path.relative_to(root).as_posix()
+
+                if self.services.is_active(profile):
+                    raise ManagerError(
+                        f"Der Server wurde während der Vorbereitung gestartet; es wurden keine Versionsdateien geändert. Backup: {backup_relative}"
+                    )
+
+                current_config = self.load()
+                current_profile = current_config.find_profile(selector)
+                if (
+                    current_profile.id != profile.id
+                    or current_profile.minecraft_version != old_minecraft_version
+                    or current_profile.loader_version != old_loader_version
+                ):
+                    raise ManagerError("Das Serverprofil wurde während der Versionsvorbereitung geändert; bitte neu laden.")
+                profile = current_profile
+                config = current_config
+
+                rollback_dir = Path(temporary) / "rollback"
+                rollback_dir.mkdir(mode=0o700)
+                existed_before: dict[str, bool] = {}
+                for name in target_names:
+                    old_path = root / name
+                    existed_before[name] = old_path.is_file()
+                    if existed_before[name]:
+                        shutil.copy2(old_path, rollback_dir / name)
+
+                replaced: list[str] = []
+                old_java_major = profile.java_major
+                old_launch_mode = profile.launch_mode
+                old_launch_target = profile.launch_target
+                try:
+                    for name in target_names:
+                        os.replace(stage_dir / name, root / name)
+                        replaced.append(name)
+                    profile.minecraft_version = target_version
+                    profile.java_major = java_major
+                    profile.loader_version = selected_loader
+                    profile.launch_mode = "jar"
+                    profile.launch_target = "server.jar"
+                    validate_profile_launch(profile)
+                    self.save(config)
+                except BaseException as exc:
+                    rollback_errors: list[str] = []
+                    for name in reversed(replaced):
+                        try:
+                            live_path = root / name
+                            if existed_before[name]:
+                                os.replace(rollback_dir / name, live_path)
+                            else:
+                                live_path.unlink(missing_ok=True)
+                        except OSError as rollback_error:
+                            rollback_errors.append(f"{name}: {rollback_error}")
+                    profile.minecraft_version = old_minecraft_version
+                    profile.java_major = old_java_major
+                    profile.loader_version = old_loader_version
+                    profile.launch_mode = old_launch_mode
+                    profile.launch_target = old_launch_target
+                    try:
+                        self.save(config)
+                    except Exception as rollback_error:
+                        rollback_errors.append(f"Profilmetadaten: {rollback_error}")
+                    if rollback_errors:
+                        raise ManagerError(
+                            "Versionswechsel fehlgeschlagen und die automatische Wiederherstellung war nicht vollständig. "
+                            f"Vollständiges Backup: {backup_relative}. Details: {'; '.join(rollback_errors)}"
+                        ) from exc
+                    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                        raise
+                    raise ManagerError(
+                        "Versionswechsel fehlgeschlagen; die vorherigen Launcher- und Profilmetadaten wurden wiederhergestellt. "
+                        f"Vollständiges Backup: {backup_relative}. Ursache: {exc}"
+                    ) from exc
+
+                if progress:
+                    progress(f"Versionswechsel abgeschlossen; vollständiges Backup: {backup_relative}")
+                return {
+                    "updated": True,
+                    "minecraft_version": profile.minecraft_version,
+                    "loader_version": profile.loader_version,
+                    "java_major": profile.java_major,
+                    "backup_path": backup_relative,
+                    "old_minecraft_version": old_minecraft_version,
+                    "old_loader_version": old_loader_version,
+                }
+        except ManagerError:
+            raise
+        except Exception as exc:
+            backup_text = f" Vollständiges Backup: {backup_path}." if backup_path else ""
+            raise ManagerError(f"Versionswechsel fehlgeschlagen: {exc}.{backup_text}") from exc
 
     def get_profile(self, selector: str) -> ServerProfile:
         return self.load().find_profile(selector)
@@ -564,7 +805,7 @@ class ServerManager:
         profile = self.get_profile(selector)
         if self.services.is_active(profile):
             raise ManagerError("RCON kann nur bei gestopptem Server eingerichtet werden.")
-        if profile.server_type != "vanilla":
+        if profile.server_type not in {"vanilla", "fabric"}:
             raise ManagerError("RCON-Konfiguration ist für diesen Servertyp noch nicht auf Kompatibilität geprüft.")
         if profile.ports.java_tcp == DEFAULT_RCON_PORT:
             raise ManagerError(
@@ -855,6 +1096,10 @@ class ServerManager:
                     )
             if os.name != "nt":
                 os.chmod(archive_path, 0o600)
+            if progress:
+                progress("Vollständiges Backup: prüfe das erzeugte Archiv …")
+            with tarfile.open(archive_path, "r:gz") as verification:
+                verification.getmembers()
             archive_complete = True
             emit_progress(force=True)
             if progress:

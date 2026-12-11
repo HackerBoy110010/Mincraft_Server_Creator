@@ -12,8 +12,9 @@ from . import __version__
 from .catalog import CatalogError, ContentCatalog
 from .config import ConfigError
 from .dashboard_files import DashboardFileError, SafeProfileFiles
+from .geyser import GeyserError
 from .manager import ManagerError, ServerManager
-from .mod_updates import mod_update_lock
+from .mod_updates import ModUpdateError, SafeModUpdater, mod_update_lock
 from .properties import read_properties
 from .systemd import SystemdError
 
@@ -58,6 +59,9 @@ class DashboardBridge:
             "profiles.list": self._profiles,
             "dashboard.snapshot": self._snapshot,
             "server.logs": self._logs,
+            "server.backup": self._backup,
+            "server.version.options": self._server_version_options,
+            "server.version.update": self._server_version_update,
             "server.start": self._start,
             "server.stop": self._stop,
             "server.restart": self._restart,
@@ -66,12 +70,16 @@ class DashboardBridge:
             "settings.get": self._settings,
             "settings.update": self._update_settings,
             "rcon.enable": self._enable_rcon,
+            "geyser.config.get": self._geyser_config_get,
+            "geyser.config.update": self._geyser_config_update,
+            "geyser.config.update_yaml": self._geyser_config_update_yaml,
             "players.list": self._players,
             "players.permissions": self._permissions,
             "players.permission_action": self._permission_action,
             "library.search": self._library_search,
             "library.install": self._library_install,
             "library.installed": self._library_installed,
+            "library.update": self._library_update,
         }
         if method.startswith("files."):
             return self._files_request(method, params)
@@ -88,8 +96,8 @@ class DashboardBridge:
             "protocol_version": PROTOCOL_VERSION,
             "mcsc_version": __version__,
             "capabilities": [
-                "profiles", "server-control", "eula", "autostart", "logs", "settings", "files",
-                "players", "player-permissions", "rcon-local", "library-modrinth", "mcsc-update",
+                "profiles", "server-control", "server-backup", "server-version-update", "eula", "autostart", "logs", "settings", "files",
+                "players", "player-permissions", "rcon-local", "geyser-settings", "library-modrinth", "library-update", "mcsc-update",
             ],
         }
 
@@ -255,6 +263,108 @@ class DashboardBridge:
             detail = (result.stderr or result.stdout).strip()
             raise DashboardBridgeError(detail or "journalctl konnte die Serverlogs nicht lesen.")
         return {"lines": result.stdout.splitlines()[-limit:], "captured_at": datetime.now(timezone.utc).isoformat()}
+
+    def _backup(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._confirm(params, "Vollständiges Server-Backup")
+        profile = self._profile(params)
+        self._require_stopped(profile, "Vollständiges Server-Backup")
+        try:
+            with mod_update_lock(profile):
+                self._require_stopped(profile, "Vollständiges Server-Backup")
+                archive = self.manager.backup(
+                    profile.slug,
+                    progress=lambda message: self._progress({"phase": message}),
+                )
+        except (ManagerError, SystemdError) as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+        root = self._profile_root(profile)
+        return {"path": archive.relative_to(root).as_posix(), "verified": True}
+
+    def _server_version_options(self, params: dict[str, Any]) -> dict[str, Any]:
+        profile = self._profile(params)
+        minecraft_version = params.get("minecraft_version")
+        if minecraft_version is not None and not isinstance(minecraft_version, str):
+            raise DashboardBridgeError("Die Minecraft-Version muss als Text übergeben werden.")
+        try:
+            return self.manager.server_version_options(profile.slug, minecraft_version)
+        except ManagerError as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+
+    def _server_version_update(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._confirm(params, "Minecraft-/Fabric-Versionswechsel mit Pflicht-Backup")
+        profile = self._profile(params)
+        minecraft_version = params.get("minecraft_version")
+        loader_version = params.get("loader_version")
+        if not isinstance(minecraft_version, str):
+            raise DashboardBridgeError("Wähle eine Minecraft-Version aus.")
+        if loader_version is not None and not isinstance(loader_version, str):
+            raise DashboardBridgeError("Die Fabric-Loader-Version ist ungültig.")
+        self._require_stopped(profile, "Minecraft-/Fabric-Versionswechsel")
+        try:
+            with mod_update_lock(profile):
+                self._require_stopped(profile, "Minecraft-/Fabric-Versionswechsel")
+                return self.manager.update_server_version(
+                    profile.slug,
+                    minecraft_version,
+                    loader_version=loader_version,
+                    progress=lambda message: self._progress({"phase": message}),
+                )
+        except (ManagerError, SystemdError) as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+
+    def _geyser_config_get(self, params: dict[str, Any]) -> dict[str, Any]:
+        profile = self._profile(params)
+        if profile.server_type != "fabric":
+            raise DashboardBridgeError("Geyser-Fabric-Einstellungen sind nur für Fabric-Profile verfügbar.")
+        try:
+            return self.manager.geyser.read_configuration(profile)
+        except GeyserError as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+
+    def _geyser_config_update(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._confirm(params, "Geyser-Einstellungen speichern")
+        profile = self._profile(params)
+        if profile.server_type != "fabric":
+            raise DashboardBridgeError("Geyser-Fabric-Einstellungen sind nur für Fabric-Profile verfügbar.")
+        changes = params.get("settings")
+        expected_sha256 = params.get("expected_sha256")
+        if not isinstance(changes, dict) or not isinstance(expected_sha256, str):
+            raise DashboardBridgeError("Geyser-Optionen oder Prüfsumme sind ungültig.")
+        self._require_stopped(profile, "Geyser-Einstellungen ändern")
+        relative_path = "config/Geyser-Fabric/config.yml"
+        try:
+            with mod_update_lock(profile):
+                self._require_stopped(profile, "Geyser-Einstellungen ändern")
+                files = self._file_manager(profile)
+                current = files.read_text(relative_path)
+                if current["sha256"] != expected_sha256:
+                    raise DashboardBridgeError("Die Geyser-Konfiguration wurde seit dem Laden geändert. Bitte neu laden.")
+                updated = self.manager.geyser.patch_configuration_settings(current["content"], changes)
+                saved = files.write_text(relative_path, updated, expected_sha256)
+                parsed = self.manager.geyser.parse_configuration(updated)
+                return {**saved, "content": updated, "settings": self.manager.geyser.settings_from_configuration(parsed)}
+        except GeyserError as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+
+    def _geyser_config_update_yaml(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._confirm(params, "Erweiterte Geyser-YAML speichern")
+        profile = self._profile(params)
+        if profile.server_type != "fabric":
+            raise DashboardBridgeError("Geyser-Fabric-Einstellungen sind nur für Fabric-Profile verfügbar.")
+        content = params.get("content")
+        expected_sha256 = params.get("expected_sha256")
+        if not isinstance(content, str) or not isinstance(expected_sha256, str):
+            raise DashboardBridgeError("Geyser-YAML oder Prüfsumme ist ungültig.")
+        self._require_stopped(profile, "Erweiterte Geyser-Einstellungen ändern")
+        relative_path = "config/Geyser-Fabric/config.yml"
+        try:
+            parsed = self.manager.geyser.parse_configuration(content)
+            with mod_update_lock(profile):
+                self._require_stopped(profile, "Erweiterte Geyser-Einstellungen ändern")
+                saved = self._file_manager(profile).write_text(relative_path, content, expected_sha256)
+            return {**saved, "content": content, "settings": self.manager.geyser.settings_from_configuration(parsed)}
+        except GeyserError as exc:
+            raise DashboardBridgeError(str(exc)) from exc
 
     @staticmethod
     def _confirm(params: dict[str, Any], label: str) -> None:
@@ -483,7 +593,121 @@ class DashboardBridge:
 
     def _library_installed(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile(params)
-        return {"items": self.catalog.installed(profile)}
+        try:
+            return {"items": self.catalog.installed(profile)}
+        except CatalogError as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+
+    def _library_update(self, params: dict[str, Any]) -> dict[str, Any]:
+        self._confirm(params, "Katalog-Update")
+        profile = self._profile(params)
+        source = params.get("source")
+        kind = params.get("kind")
+        project_id = params.get("project_id")
+        relative_path = params.get("path")
+        if not isinstance(source, str) or source not in {"modrinth", "curseforge"}:
+            raise DashboardBridgeError("Wähle eine unterstützte Katalogquelle aus.")
+        if not isinstance(kind, str) or kind not in {"mod", "datapack"}:
+            raise DashboardBridgeError("Einzelupdates sind nur für Mods und Datapacks verfügbar.")
+        if not isinstance(project_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", project_id):
+            raise DashboardBridgeError("Die Projekt-ID des Katalogeintrags ist ungültig.")
+        if (
+            not isinstance(relative_path, str)
+            or not relative_path
+            or len(relative_path) > 1024
+            or "\\" in relative_path
+            or "\x00" in relative_path
+        ):
+            raise DashboardBridgeError("Der ausgewählte Katalogpfad ist ungültig.")
+        self._require_stopped(profile, "Katalogdateien aktualisieren")
+        try:
+            items = self.catalog.installed(profile)
+        except CatalogError as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+        matches = [
+            item for item in items
+            if item.get("source") == source
+            and item.get("kind") == kind
+            and str(item.get("project_id") or "") == project_id
+            and item.get("path") == relative_path
+        ]
+        if len(matches) != 1:
+            raise DashboardBridgeError("Der ausgewählte Eintrag ist nicht eindeutig katalogverwaltet; es wurde nichts geändert.")
+
+        if kind == "mod":
+            updater = SafeModUpdater(self.manager, self.catalog)
+            try:
+                prepared = updater.prepare(
+                    profile,
+                    only_path=relative_path,
+                    progress=lambda message: self._progress({"phase": message}),
+                )
+            except (CatalogError, ModUpdateError) as exc:
+                raise DashboardBridgeError(str(exc)) from exc
+            selected_records = [item for item in prepared.mod_records if item.get("path") == relative_path]
+            if (
+                len(selected_records) != 1
+                or selected_records[0].get("source") != source
+                or str(selected_records[0].get("project_id") or "") != project_id
+            ):
+                raise DashboardBridgeError("Der Mod-Eintrag hat sich während der Update-Prüfung geändert; lade die Bibliothek neu.")
+            if not prepared.candidates:
+                skipped = prepared.skipped[0] if prepared.skipped else None
+                return {
+                    "updated": False,
+                    "status": skipped.status if skipped else "aktuell",
+                    "old_version": skipped.old_version if skipped else str(selected_records[0].get("file_version") or "unbekannt"),
+                    "new_version": skipped.new_version if skipped else str(selected_records[0].get("file_version") or "unbekannt"),
+                    "path": relative_path,
+                    "detail": skipped.detail if skipped else "Es ist kein Update verfügbar.",
+                    "required_dependencies": [],
+                }
+            if len(prepared.candidates) != 1:
+                raise DashboardBridgeError("Für diesen Mod wurde kein eindeutiger Einzelupdateplan erstellt.")
+            candidate = prepared.candidates[0]
+            if candidate.plan.source != source or candidate.plan.project_id != project_id:
+                raise DashboardBridgeError("Der Katalog lieferte für diesen Mod eine unerwartete Projektidentität.")
+            try:
+                report = updater.apply(
+                    profile,
+                    prepared,
+                    require_stopped=True,
+                    progress=lambda message: self._progress({"phase": message}),
+                )
+            except (ManagerError, ModUpdateError, SystemdError) as exc:
+                raise DashboardBridgeError(str(exc)) from exc
+            outcome = report.outcomes[0] if report.outcomes else None
+            return {
+                "updated": bool(outcome and outcome.status == "aktualisiert"),
+                "status": outcome.status if outcome else "unbekannt",
+                "project_title": candidate.plan.project_title,
+                "old_version": str(candidate.record.get("file_version") or "unbekannt"),
+                "new_version": candidate.plan.file_version,
+                "path": candidate.new_path,
+                "backup_path": str(report.backup_dir) if report.backup_dir else None,
+                "transaction_id": report.transaction_id,
+                "detail": outcome.detail if outcome else report.fatal_error,
+                "required_dependencies": list(candidate.plan.required_dependencies),
+            }
+
+        try:
+            with mod_update_lock(profile):
+                self._require_stopped(profile, "Katalogdateien aktualisieren")
+                result = self.catalog.update_datapack(
+                    profile,
+                    source,
+                    project_id,
+                    relative_path,
+                    progress=lambda received, total: self._progress({
+                        "phase": "Datapack-Update herunterladen",
+                        "file": relative_path.rsplit("/", 1)[-1],
+                        "received": received,
+                        "total": total,
+                    }),
+                )
+        except (CatalogError, ManagerError, SystemdError) as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+        return {**result, "project_title": matches[0].get("project_title", project_id)}
 
     def _files_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile(params)

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shutil
 import tempfile
+import uuid
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlparse
@@ -202,6 +205,54 @@ def _checksum(hashes: Any, *, source: str) -> tuple[str, str]:
             if algorithm in available:
                 return available[algorithm], algorithm
     raise CatalogError("Für diese Datei fehlt eine unterstützte kryptografische Prüfsumme; Download abgebrochen.")
+
+
+def _hash_file(path: Path, algorithm: str) -> str:
+    try:
+        digest = hashlib.new(algorithm)
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except (OSError, ValueError) as exc:
+        raise CatalogError(f"Datei kann nicht sicher gehasht werden: {exc}") from exc
+    return digest.hexdigest().lower()
+
+
+def _atomic_copy(source: Path, destination: Path) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("wb", dir=destination.parent, prefix=f".{destination.name}.", suffix=".part", delete=False) as stream:
+            temporary = Path(stream.name)
+            with source.open("rb") as original:
+                shutil.copyfileobj(original, stream, length=1024 * 1024)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != "nt":
+            os.chmod(temporary, 0o600)
+        os.replace(temporary, destination)
+    except OSError as exc:
+        raise CatalogError(f"Sicherung konnte nicht atomar wiederhergestellt werden: {exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> None:
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("wb", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if os.name != "nt":
+            os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except OSError as exc:
+        raise CatalogError(f"Installationsliste konnte nicht atomar wiederhergestellt werden: {exc}") from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def _query_url(base: str, route: str, params: dict[str, Any]) -> str:
@@ -846,6 +897,239 @@ class ContentCatalog:
                 pass
             raise
         return target
+
+    def update_datapack(
+        self,
+        profile: ServerProfile,
+        source: str,
+        project_id: str,
+        relative_path: str,
+        *,
+        progress: Callable[[int, int | None], None] | None = None,
+    ) -> dict[str, Any]:
+        """Safely replace one MCSC-managed datapack archive with its latest stable release."""
+        if source not in {"modrinth", "curseforge"}:
+            raise CatalogError("Die Katalogquelle des Datapacks ist ungültig.")
+        if not isinstance(project_id, str) or not project_id or len(project_id) > 64:
+            raise CatalogError("Die Projekt-ID des Datapacks ist ungültig.")
+        if not isinstance(relative_path, str) or "\\" in relative_path or "\x00" in relative_path:
+            raise CatalogError("Der Datapack-Pfad ist ungültig.")
+
+        raw_root = Path(profile.server_dir).expanduser()
+        if raw_root.is_symlink():
+            raise CatalogError("Der Serverordner darf kein symbolischer Link sein.")
+        try:
+            root = raw_root.resolve(strict=True)
+        except OSError as exc:
+            raise CatalogError(f"Der Serverordner kann nicht sicher geöffnet werden: {exc}") from exc
+        if not root.is_dir():
+            raise CatalogError("Der Serverpfad ist kein Ordner.")
+
+        config_dir = root / "config"
+        manifest_path = config_dir / "catalog-installed.json"
+        if config_dir.is_symlink() or manifest_path.is_symlink():
+            raise CatalogError("Die Katalog-Installationsliste und ihr Ordner dürfen keine symbolischen Links sein.")
+        try:
+            manifest_before = manifest_path.read_bytes()
+            manifest = json.loads(manifest_before.decode("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise CatalogError(f"Die Katalog-Installationsliste kann nicht sicher gelesen werden: {exc}") from exc
+        if not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or not isinstance(manifest.get("files"), list):
+            raise CatalogError("Die Katalog-Installationsliste hat ein unbekanntes Format.")
+        if any(not isinstance(item, dict) for item in manifest["files"]):
+            raise CatalogError("Die Katalog-Installationsliste enthält einen ungültigen Eintrag.")
+
+        matches = [
+            (index, item)
+            for index, item in enumerate(manifest["files"])
+            if item.get("kind") == "datapack"
+            and item.get("source") == source
+            and str(item.get("project_id") or "") == project_id
+            and item.get("path") == relative_path
+        ]
+        if len(matches) != 1:
+            raise CatalogError("Das ausgewählte Datapack ist nicht eindeutig katalogverwaltet und wurde nicht verändert.")
+        record_index, record = matches[0]
+
+        folder_name, target_dir = _datapack_target(profile)
+        filename = _safe_filename(record.get("file_name"), extension=".zip")
+        expected_path = f"{folder_name}/{filename}"
+        if relative_path != expected_path or record.get("path") != expected_path:
+            raise CatalogError("Der gespeicherte Datapack-Pfad passt nicht zum aktiven Weltordner.")
+        target = target_dir / filename
+        if target.is_symlink() or not target.is_file() or target.resolve().parent != target_dir.resolve():
+            raise CatalogError("Die installierte Datapack-Datei fehlt oder ist kein sicherer regulärer Dateipfad.")
+
+        old_algorithm = str(record.get("algorithm") or "")
+        old_checksum_value = str(record.get("checksum") or "")
+        old_hashes: Any
+        if source == "modrinth":
+            old_hashes = {old_algorithm: old_checksum_value}
+        else:
+            old_algo_id = 1 if old_algorithm == "sha1" else 2 if old_algorithm == "md5" else -1
+            old_hashes = [{"algo": old_algo_id, "value": old_checksum_value}]
+        old_checksum, old_algorithm = _checksum(old_hashes, source=source)
+        if _hash_file(target, old_algorithm) != old_checksum:
+            raise CatalogError(f"'{relative_path}' wurde seit der Kataloginstallation verändert; Update abgebrochen.")
+        _validate_datapack_archive(target)
+        old_sha256 = _hash_file(target, "sha256")
+        old_version = str(record.get("file_version") or "unbekannt")
+
+        plan = self.prepare_install(source, "datapack", project_id, profile)
+        if plan.source != source or plan.kind != "datapack" or plan.project_id != project_id:
+            raise CatalogError("Der Katalog lieferte für dieses Datapack eine unerwartete Projektidentität.")
+        if plan.minecraft_version != profile.minecraft_version:
+            raise CatalogError("Das Datapack-Update passt nicht mehr zur Minecraft-Version dieses Profils.")
+        if plan.release_channel != "release":
+            raise CatalogError("Datapack-Updates aus Beta- oder Alpha-Versionen benötigen ein ausdrückliches Opt-in.")
+        _safe_filename(plan.file_name, extension=".zip")
+        if source == "modrinth":
+            new_hashes: Any = {plan.algorithm: plan.checksum}
+        else:
+            new_algo_id = 1 if plan.algorithm == "sha1" else 2 if plan.algorithm == "md5" else -1
+            new_hashes = [{"algo": new_algo_id, "value": plan.checksum}]
+        new_checksum, new_algorithm = _checksum(new_hashes, source=source)
+        new_version = str(plan.file_version)
+        if _hash_file(target, new_algorithm) == new_checksum:
+            return {
+                "updated": False,
+                "status": "aktuell",
+                "old_version": old_version,
+                "new_version": new_version,
+                "path": relative_path,
+                "backup_path": None,
+                "required_dependencies": list(plan.required_dependencies),
+            }
+
+        download_url = _validate_download_url(source, plan.download_url)
+        stage_path = target_dir / f".mcsc-datapack-update-{uuid.uuid4().hex}.zip"
+        try:
+            download_file(
+                download_url,
+                stage_path,
+                checksum=new_checksum,
+                algorithm=new_algorithm,
+                timeout=180.0,
+                progress=progress,
+            )
+            if not zipfile.is_zipfile(stage_path):
+                raise CatalogError("Die heruntergeladene Aktualisierung ist kein gültiges ZIP-Archiv.")
+            _validate_datapack_archive(stage_path)
+
+            backups_dir = root / "backups"
+            if backups_dir.is_symlink():
+                raise CatalogError("Der backups/-Ordner darf kein symbolischer Link sein.")
+            backups_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if backups_dir.resolve().parent != root:
+                raise CatalogError("Der Backup-Ordner liegt außerhalb des Serverprofils.")
+            update_root = backups_dir / "catalog-updates"
+            if update_root.is_symlink():
+                raise CatalogError("Der Katalog-Update-Backupordner darf kein symbolischer Link sein.")
+            update_root.mkdir(mode=0o700, exist_ok=True)
+            if update_root.resolve().parent != backups_dir.resolve():
+                raise CatalogError("Der Katalog-Update-Backupordner liegt außerhalb von backups/.")
+            if os.name != "nt":
+                os.chmod(update_root, 0o700)
+            transaction_dir = update_root / uuid.uuid4().hex
+            transaction_dir.mkdir(mode=0o700)
+            backup_path = transaction_dir / f"original-{filename}"
+            try:
+                shutil.copy2(target, backup_path, follow_symlinks=False)
+                if os.name != "nt":
+                    os.chmod(backup_path, 0o600)
+            except OSError as exc:
+                shutil.rmtree(transaction_dir, ignore_errors=True)
+                raise CatalogError(f"Vorhandenes Datapack konnte nicht gesichert werden; nichts wurde geändert: {exc}") from exc
+            if _hash_file(backup_path, "sha256") != old_sha256:
+                shutil.rmtree(transaction_dir, ignore_errors=True)
+                raise CatalogError("Die Datapack-Sicherung stimmt nicht mit dem Original überein; Update abgebrochen.")
+
+            backup_relative = backup_path.relative_to(root).as_posix()
+            metadata_path = transaction_dir / "transaction.json"
+            metadata = {
+                "schema_version": 1,
+                "kind": "datapack",
+                "source": source,
+                "project_id": project_id,
+                "project_title": str(record.get("project_title") or plan.project_title),
+                "path": relative_path,
+                "old_version": old_version,
+                "new_version": new_version,
+                "original_sha256": old_sha256,
+                "backup_path": backup_relative,
+                "status": "in_progress",
+                "created_at": datetime.now(timezone.utc).isoformat(),
+            }
+            self._write_manifest(metadata_path, metadata)
+
+            updated_record = dict(record)
+            updated_record.update(
+                {
+                    "project_slug": plan.project_slug,
+                    "project_title": plan.project_title,
+                    "project_url": plan.project_url,
+                    # Keep the installed filename stable so a datapack's file/ ID is not renamed.
+                    "file_name": filename,
+                    "file_version": new_version,
+                    "release_channel": plan.release_channel,
+                    "path": relative_path,
+                    "minecraft_version": profile.minecraft_version,
+                    "loader": "datapack",
+                    "checksum": new_checksum,
+                    "algorithm": new_algorithm,
+                    "installed_at": datetime.now(timezone.utc).isoformat(),
+                    "required_dependencies": list(plan.required_dependencies),
+                }
+            )
+            updated_manifest = dict(manifest)
+            updated_files = list(manifest["files"])
+            updated_files[record_index] = updated_record
+            updated_manifest["files"] = updated_files
+
+            try:
+                if manifest_path.read_bytes() != manifest_before:
+                    raise CatalogError("Die Katalog-Installationsliste hat sich während des Updates geändert.")
+                if _hash_file(target, old_algorithm) != old_checksum:
+                    raise CatalogError("Das vorhandene Datapack hat sich während des Updates geändert.")
+                os.replace(stage_path, target)
+                self._write_manifest(manifest_path, updated_manifest)
+                metadata["status"] = "complete"
+                metadata["completed_at"] = datetime.now(timezone.utc).isoformat()
+                self._write_manifest(metadata_path, metadata)
+            except Exception as exc:
+                restore_errors: list[str] = []
+                try:
+                    _atomic_copy(backup_path, target)
+                except Exception as restore_error:
+                    restore_errors.append(str(restore_error))
+                try:
+                    _atomic_write_bytes(manifest_path, manifest_before)
+                except Exception as restore_error:
+                    restore_errors.append(str(restore_error))
+                if restore_errors:
+                    raise CatalogError(
+                        f"Datapack-Update fehlgeschlagen ({exc}); automatische Wiederherstellung war nicht vollständig "
+                        f"({'; '.join(restore_errors)}). Sicherung: {backup_relative}"
+                    ) from exc
+                raise CatalogError(
+                    f"Datapack-Update fehlgeschlagen; alter Stand wurde wiederhergestellt: {exc}. Sicherung: {backup_relative}"
+                ) from exc
+
+            return {
+                "updated": True,
+                "status": "aktualisiert",
+                "old_version": old_version,
+                "new_version": new_version,
+                "path": relative_path,
+                "backup_path": backup_relative,
+                "required_dependencies": list(plan.required_dependencies),
+            }
+        except CatalogError:
+            raise
+        except Exception as exc:
+            raise CatalogError(f"Datapack-Update fehlgeschlagen: {exc}") from exc
+        finally:
+            stage_path.unlink(missing_ok=True)
 
     @staticmethod
     def _write_manifest(path: Path, data: dict[str, Any]) -> None:

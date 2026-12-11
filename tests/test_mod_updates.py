@@ -216,6 +216,37 @@ class SafeModUpdaterTests(unittest.TestCase):
             self.assertTrue(any("Server wird gestartet" in message for message in messages))
             self.assertTrue(any("Serverstartprüfung erfolgreich" in message for message in messages))
 
+    def test_single_mod_update_only_targets_selected_catalog_entry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profile, manager, catalog, original, _unmanaged_path, _unmanaged_bytes = self._fixture(Path(temp))
+            updater = SafeModUpdater(manager, catalog, readiness_check=lambda *_args: (True, "Done"))
+            prepared = updater.prepare(profile, only_path="mods/alpha-1.0.jar")
+
+            self.assertEqual(catalog.prepared, ["alpha"])
+            self.assertEqual([item.plan.project_id for item in prepared.candidates], ["alpha"])
+            self.assertEqual(len(prepared.mod_records), 2)  # all managed mods remain in the rollback snapshot
+            report = updater.apply(profile, prepared, require_stopped=True)
+
+            self.assertEqual(catalog.installed, ["alpha"])
+            self.assertEqual(report.outcomes[0].status, "aktualisiert")
+            self.assertEqual((Path(profile.server_dir) / "mods" / "alpha-2.0.jar").read_bytes(), catalog.contents["alpha"])
+            self.assertEqual((Path(profile.server_dir) / "mods" / "beta-1.0.jar").read_bytes(), original["beta"])
+            self.assertFalse(manager.services.active)
+
+    def test_selected_mod_update_refuses_a_server_that_started_after_preparation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profile, manager, catalog, _original, _unmanaged_path, _unmanaged_bytes = self._fixture(Path(temp))
+            updater = SafeModUpdater(manager, catalog, readiness_check=lambda *_args: (True, "Done"))
+            prepared = updater.prepare(profile, only_path="mods/alpha-1.0.jar")
+            manager.services.active = True
+
+            with self.assertRaisesRegex(ModUpdateError, "nur aktualisiert werden, wenn der Server gestoppt ist"):
+                updater.apply(profile, prepared, require_stopped=True)
+
+            self.assertEqual(catalog.installed, [])
+            self.assertTrue(manager.services.active)
+            self.assertEqual(manager.stops, 0)
+
     def test_manual_rollback_restores_only_updated_files_and_manifest(self):
         with tempfile.TemporaryDirectory() as temp:
             profile, manager, catalog, original, unmanaged_path, unmanaged_bytes = self._fixture(Path(temp))

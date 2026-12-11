@@ -34,6 +34,8 @@ class SystemdUnitTests(unittest.TestCase):
             unit = service.unit_path(profile).read_text(encoding="utf-8")
             self.assertIn(f"WorkingDirectory={server_dir.resolve()}", unit)
             self.assertNotIn(f'WorkingDirectory="{server_dir.resolve()}"', unit)
+            self.assertIn("KillSignal=SIGINT", unit)
+            self.assertIn("SuccessExitStatus=130", unit)
             exec_start = next(line for line in unit.splitlines() if line.startswith("ExecStart="))
             self.assertIn('"/managed/java"', exec_start)
             self.assertIn('"@' + launch_target + '"', exec_start)

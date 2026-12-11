@@ -402,6 +402,7 @@ class SafeModUpdater:
         profile: ServerProfile,
         *,
         allow_beta: bool = False,
+        only_path: str | None = None,
         progress: Callable[[str], None] | None = None,
     ) -> PreparedModUpdates:
         _, manifest_bytes, manifest = _read_manifest(profile)
@@ -411,6 +412,22 @@ class SafeModUpdater:
                 "Es sind keine MCSC-verwalteten Mods registriert. Installiere Mods über "
                 "`mcsc catalog install` oder `mcsc mods install-clumps`, damit sie aktualisierbar sind."
             )
+        records_to_prepare = records
+        if only_path is not None:
+            selected = tuple(item for item in records if item.get("path") == only_path)
+            if len(selected) != 1:
+                raise ModUpdateError("Der ausgewählte Mod ist nicht eindeutig in der Katalog-Installationsliste registriert.")
+            selected_identity = (
+                str(selected[0].get("source") or ""),
+                str(selected[0].get("project_id") or ""),
+            )
+            if sum(
+                1
+                for item in records
+                if (str(item.get("source") or ""), str(item.get("project_id") or "")) == selected_identity
+            ) != 1:
+                raise ModUpdateError("Der ausgewählte Mod ist mehrfach registriert und kann nicht einzeln aktualisiert werden.")
+            records_to_prepare = selected
 
         installed_project_ids = {
             str(item.get("project_id")) for item in records if item.get("project_id") is not None
@@ -419,14 +436,14 @@ class SafeModUpdater:
         seen_paths: set[str] = set()
         candidates: list[ModUpdateCandidate] = []
         skipped: list[ModUpdateOutcome] = []
-        for record_index, record in enumerate(records, start=1):
+        for record_index, record in enumerate(records_to_prepare, start=1):
             source = str(record.get("source") or "")
             project_id = str(record.get("project_id") or "")
             title = str(record.get("project_title") or project_id or "Unbekannter Mod")
             if progress:
                 progress(
-                    f"Update-Prüfung {_progress_bar((record_index - 1) * 100.0 / len(records))} "
-                    f"— Mod {record_index}/{len(records)}: {title}"
+                    f"Update-Prüfung {_progress_bar((record_index - 1) * 100.0 / len(records_to_prepare))} "
+                    f"— Mod {record_index}/{len(records_to_prepare)}: {title}"
                 )
             old_version = str(record.get("file_version") or "unbekannt")
             old_relative = str(record.get("path") or "")
@@ -520,8 +537,8 @@ class SafeModUpdater:
             raise ModUpdateError("Mehrere Updates würden dieselbe JAR-Datei erzeugen; es wurde nichts geändert.")
         if progress:
             progress(
-                f"Update-Prüfung {_progress_bar(100)} — {len(records)} katalogverwaltete Mods geprüft; "
-                f"{len(candidates)} Update(s) verfügbar."
+                f"Update-Prüfung {_progress_bar(100)} — {len(records_to_prepare)} Mod(s) geprüft "
+                f"({len(records)} katalogverwaltet); {len(candidates)} Update(s) verfügbar."
             )
         return PreparedModUpdates(
             profile.slug,
@@ -937,6 +954,7 @@ class SafeModUpdater:
         startup_timeout: int = 180,
         confirm_linger: Callable[[], bool] = lambda: False,
         full_server_backup: bool = False,
+        require_stopped: bool = False,
         progress: Callable[[str], None] | None = None,
     ) -> ModUpdateReport:
         with mod_update_lock(profile):
@@ -946,6 +964,7 @@ class SafeModUpdater:
                 startup_timeout=startup_timeout,
                 confirm_linger=confirm_linger,
                 full_server_backup=full_server_backup,
+                require_stopped=require_stopped,
                 progress=progress,
             )
 
@@ -957,6 +976,7 @@ class SafeModUpdater:
         startup_timeout: int = 180,
         confirm_linger: Callable[[], bool] = lambda: False,
         full_server_backup: bool = False,
+        require_stopped: bool = False,
         progress: Callable[[str], None] | None = None,
     ) -> ModUpdateReport:
         if profile.slug != prepared.profile_slug:
@@ -974,6 +994,8 @@ class SafeModUpdater:
                 names = ", ".join(item.name for item in other_active)
                 raise ModUpdateError(f"Andere MCSC-Server laufen ({names}); stoppe sie vor dem Mod-Update.")
         was_running = self.manager.services.is_active(profile)
+        if require_stopped and was_running:
+            raise ModUpdateError("Der ausgewählte Mod kann nur aktualisiert werden, wenn der Server gestoppt ist.")
         full_backup_path: Path | None = None
         if was_running:
             self.manager.stop(profile.slug)

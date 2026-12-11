@@ -1,8 +1,88 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { Writable } = require('node:stream');
 const { SshBridge, buildMCSCInfoCommand, buildMCSCInstallCommand } = require('../electron/ssh-bridge.cjs');
+
+test('SSH agent errors fall through to a safe authentication failure without an uncaught main-process error', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcsc-ssh-connect-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const keyPath = path.join(root, 'id_ed25519');
+  fs.writeFileSync(keyPath, 'test-only-key-bytes');
+
+  const client = new EventEmitter();
+  client.connect = () => {
+    queueMicrotask(() => {
+      const agentError = new Error('Failed to connect to agent');
+      agentError.level = 'agent';
+      client.emit('error', agentError);
+      const authError = new Error('All configured authentication methods failed');
+      authError.level = 'client-authentication';
+      client.emit('error', authError);
+      client.emit('error', new Error('Timed out while waiting for handshake'));
+    });
+    return client;
+  };
+  client.end = () => { client.ended = true; return client; };
+
+  const bridge = new SshBridge({
+    profile: {
+      label: 'test', host: '192.0.2.9', username: 'erik', port: 22,
+      serverPath: '/home/erik/server', mcscProfile: 'test-server',
+      keySource: 'key-file', keyPath,
+    },
+    userDataPath: path.join(root, 'data'),
+    parentWindow: null,
+    createClient: () => client,
+  });
+
+  await assert.rejects(bridge.connect(), /SSH-Agent ist nicht erreichbar.*SSH-Schlüsselanmeldung fehlgeschlagen/);
+  assert.equal(client.ended, true);
+  assert.equal(client.listenerCount('error'), 1, 'keep the error listener installed to absorb later ssh2 errors');
+});
+
+test('SSH password authentication is memory-only and answers only a single password-style keyboard-interactive prompt', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mcsc-ssh-password-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const password = 'local-only test password';
+  const client = new EventEmitter();
+  client.config = {};
+  let connectOptions;
+  let passwordAnswers;
+  let otherAnswers;
+  client.connect = (options) => {
+    connectOptions = options;
+    client.config.password = options.password;
+    client.emit('keyboard-interactive', 'login', '', 'en', [{ prompt: 'Verification code:' }], (answers) => { otherAnswers = answers; });
+    client.emit('keyboard-interactive', 'login', '', 'en', [{ prompt: 'Password:' }], (answers) => { passwordAnswers = answers; });
+    client.emit('ready');
+    return client;
+  };
+  client.exec = (_command, _options, callback) => callback(new Error('test finished after SSH authentication'));
+  client.end = () => { client.ended = true; return client; };
+
+  const bridge = new SshBridge({
+    profile: {
+      label: 'test', host: '192.0.2.10', username: 'erik', port: 22,
+      serverPath: '/home/erik/server', mcscProfile: 'test-server', keySource: 'password',
+    },
+    userDataPath: path.join(root, 'data'),
+    parentWindow: null,
+    password,
+    createClient: () => client,
+  });
+
+  await assert.rejects(bridge.connect(), /test finished after SSH authentication/);
+  assert.equal(connectOptions.password, password);
+  assert.equal(connectOptions.tryKeyboard, true);
+  assert.deepEqual(otherAnswers, [], 'never send the login password to OTP or other prompts');
+  assert.deepEqual(passwordAnswers, [password]);
+  assert.equal(client.config.password, undefined, 'clear ssh2 client configuration after authentication');
+  assert.equal(bridge.password, null, 'clear the bridge copy after authentication');
+});
 
 test('MCSC install discovery only reports the active CLI interpreter, version and venv capability', () => {
   const command = buildMCSCInfoCommand();

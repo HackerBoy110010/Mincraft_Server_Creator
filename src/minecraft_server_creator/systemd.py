@@ -80,6 +80,7 @@ class SystemdUserService:
                 f"WorkingDirectory={_systemd_path(server_dir)}",
                 f"ExecStart={exec_start}",
                 "KillSignal=SIGINT",
+                "SuccessExitStatus=130",
                 "TimeoutStopSec=90",
                 "Restart=no",
                 "UMask=0077",

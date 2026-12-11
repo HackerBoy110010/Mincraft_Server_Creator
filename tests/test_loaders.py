@@ -84,6 +84,35 @@ class FabricInstallerTests(unittest.TestCase):
             self.assertEqual(loader_info["loader_version"], "0.18.1")
             self.assertEqual(loader_info["installer_version"], "0.8.4")
 
+    def test_lists_only_stable_supported_loaders_and_installs_a_selected_loader(self):
+        loader_records = [
+            {"loader": {"version": "0.18.2", "stable": True}},
+            {"loader": {"version": "0.12.0", "stable": True}},
+            {"loader": {"version": "0.11.9", "stable": True}},
+            {"loader": {"version": "0.19.0", "stable": False}},
+        ]
+        installer_records = [{"version": "0.8.4", "stable": True}]
+        with tempfile.TemporaryDirectory() as temp:
+            with patch("minecraft_server_creator.loaders._fetch_json", return_value=loader_records):
+                self.assertEqual(FabricInstaller().loader_versions("1.21.4"), ["0.18.2", "0.12.0"])
+            with patch("minecraft_server_creator.loaders._fetch_json", side_effect=[loader_records, installer_records]):
+                with patch("minecraft_server_creator.loaders.download_file") as download:
+                    result = FabricInstaller().install(
+                        "1.21.4",
+                        {"id": "1.21.4", "javaVersion": {"majorVersion": 21}},
+                        temp,
+                        loader_version="0.12.0",
+                    )
+            self.assertEqual(result.loader_version, "0.12.0")
+            download.assert_called_once_with(
+                f"{FABRIC_META_URL}/loader/1.21.4/0.12.0/0.8.4/server/jar",
+                Path(temp) / "server.jar",
+                timeout=180.0,
+            )
+            with patch("minecraft_server_creator.loaders._fetch_json", return_value=loader_records):
+                with self.assertRaisesRegex(LoaderInstallError, "nicht als stabiler Build"):
+                    FabricInstaller().install("1.21.4", {"id": "1.21.4"}, temp, loader_version="0.11.9")
+
     def test_encodes_explicit_snapshot_version_in_metadata_url(self):
         loader_records = [{"loader": {"version": "0.16.10", "stable": True}}]
         installer_records = [{"version": "1.0.0", "stable": True}]

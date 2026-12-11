@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld('mcsc', Object.freeze({
   platform: process.platform,
   getConnection: () => ipcRenderer.invoke('mcsc:connection:get'),
   saveConnection: (profile) => ipcRenderer.invoke('mcsc:connection:save', profile),
-  connectToServer: (profile, passphrase) => ipcRenderer.invoke('mcsc:connection:connect', profile, passphrase),
+  connectToServer: (profile, credentials) => ipcRenderer.invoke('mcsc:connection:connect', profile, credentials),
   request: (method, params) => ipcRenderer.invoke('mcsc:bridge:request', method, params),
   disconnect: () => ipcRenderer.invoke('mcsc:connection:disconnect'),
   onBridgeEvent: (listener) => {

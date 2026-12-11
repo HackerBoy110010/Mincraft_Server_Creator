@@ -92,8 +92,15 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path "release/latest.yml")) { throw "electron-builder did not create release/latest.yml" }
-          $installer = Get-ChildItem "release" -File -Filter "*.exe"
-          if (-not $installer) { throw "Windows installer was not created" }
+          $installers = @(Get-ChildItem "release" -File -Filter "*.exe")
+          if ($installers.Count -ne 1) { throw "Expected one Windows installer; got $($installers.Count)" }
+          $installer = $installers[0]
+          $blockmapPath = "$($installer.FullName).blockmap"
+          if (-not (Test-Path $blockmapPath)) { throw "Installer blockmap is missing: $blockmapPath" }
+          $metadata = Get-Content "release/latest.yml" -Raw
+          $escapedName = [regex]::Escape($installer.Name)
+          if ($metadata -notmatch "(?m)^path:[ `t]*${escapedName}[ `t]*`r?$") { throw "latest.yml path does not match installer $($installer.Name)" }
+          if ($metadata -notmatch "(?m)^[ `t]*-[ `t]+url:[ `t]*${escapedName}[ `t]*`r?$") { throw "latest.yml download URL does not match installer $($installer.Name)" }
           $files = @(Get-ChildItem "release" -File | Where-Object { $_.Name -like "*.exe" -or $_.Name -like "*.exe.blockmap" -or $_.Name -eq "latest.yml" } | ForEach-Object { $_.FullName })
           if ($files.Count -lt 3) { throw "Expected installer, blockmap and latest.yml; got $($files.Count) artifact(s)" }
       - name: Attach Windows installer and update metadata to the published GitHub Release

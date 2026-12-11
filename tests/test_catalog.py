@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -42,6 +44,25 @@ def _write_datapack_zip(url, destination, **kwargs):
         archive.writestr("pack.mcmeta", json.dumps({"pack": {"pack_format": 48, "description": "Test pack"}}))
         archive.writestr("data/example/function/test.mcfunction", "say hello\n")
     return target
+
+
+def _datapack_bytes(description: str) -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("pack.mcmeta", json.dumps({"pack": {"pack_format": 48, "description": description}}))
+        archive.writestr("data/example/function/test.mcfunction", f"say {description}\n")
+    return stream.getvalue()
+
+
+def _write_bytes_download(contents: bytes):
+    def download(_url, destination, **kwargs):
+        target = Path(destination)
+        target.write_bytes(contents)
+        progress = kwargs.get("progress")
+        if progress:
+            progress(len(contents), len(contents))
+        return target
+    return download
 
 
 class ContentCatalogTests(unittest.TestCase):
@@ -136,6 +157,190 @@ class ContentCatalogTests(unittest.TestCase):
                 Path(profile.server_dir).resolve() / "adventure_world" / "datapacks" / "example-pack.zip",
             )
             self.assertEqual(catalog.installed(profile)[0]["path"], "adventure_world/datapacks/example-pack.zip")
+
+    def test_datapack_update_replaces_only_the_selected_archive_and_keeps_its_path(self):
+        old_contents = _datapack_bytes("old")
+        new_contents = _datapack_bytes("new")
+        common = {
+            "source": "modrinth",
+            "kind": "datapack",
+            "project_id": "dp123",
+            "project_slug": "example-pack",
+            "project_title": "Example Pack",
+            "project_url": "https://modrinth.com/datapack/example-pack",
+            "algorithm": "sha512",
+            "required_dependencies": (),
+            "minecraft_version": "1.21.1",
+        }
+        old_plan = InstallPlan(
+            **common,
+            file_name="example-pack.zip",
+            file_version="1.0",
+            download_url="https://cdn.modrinth.com/data/dp123/example-pack.zip",
+            checksum=hashlib.sha512(old_contents).hexdigest(),
+        )
+        new_plan = InstallPlan(
+            **common,
+            file_name="example-pack-2.0.zip",
+            file_version="2.0",
+            download_url="https://cdn.modrinth.com/data/dp123/example-pack-2.0.zip",
+            checksum=hashlib.sha512(new_contents).hexdigest(),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp))
+            catalog = ContentCatalog()
+            with patch("minecraft_server_creator.catalog.download_file", side_effect=_write_bytes_download(old_contents)):
+                installed = catalog.install(old_plan, profile)
+            relative_path = installed.relative_to(Path(profile.server_dir).resolve()).as_posix()
+            progress: list[tuple[int, int | None]] = []
+            with patch.object(catalog, "prepare_install", return_value=new_plan):
+                with patch("minecraft_server_creator.catalog.download_file", side_effect=_write_bytes_download(new_contents)):
+                    result = catalog.update_datapack(
+                        profile,
+                        "modrinth",
+                        "dp123",
+                        relative_path,
+                        progress=lambda received, total: progress.append((received, total)),
+                    )
+
+            self.assertTrue(result["updated"])
+            self.assertEqual(result["old_version"], "1.0")
+            self.assertEqual(result["new_version"], "2.0")
+            self.assertEqual(result["path"], relative_path)
+            self.assertEqual(installed.read_bytes(), new_contents)
+            backup = Path(profile.server_dir) / str(result["backup_path"])
+            self.assertEqual(backup.read_bytes(), old_contents)
+            manifest_items = catalog.installed(profile)
+            self.assertEqual(len(manifest_items), 1)
+            self.assertEqual(manifest_items[0]["path"], relative_path)
+            self.assertEqual(manifest_items[0]["file_name"], "example-pack.zip")
+            self.assertEqual(manifest_items[0]["file_version"], "2.0")
+            self.assertEqual(manifest_items[0]["checksum"], hashlib.sha512(new_contents).hexdigest())
+            self.assertTrue(progress)
+            self.assertFalse(list(installed.parent.glob(".mcsc-datapack-update-*.zip")))
+
+    def test_datapack_update_is_noop_when_latest_release_has_identical_bytes(self):
+        contents = _datapack_bytes("same")
+        plan = InstallPlan(
+            source="modrinth",
+            kind="datapack",
+            project_id="dp123",
+            project_slug="example-pack",
+            project_title="Example Pack",
+            project_url="https://modrinth.com/datapack/example-pack",
+            file_name="example-pack.zip",
+            file_version="1.0",
+            download_url="https://cdn.modrinth.com/data/dp123/example-pack.zip",
+            checksum=hashlib.sha512(contents).hexdigest(),
+            algorithm="sha512",
+            required_dependencies=(),
+            minecraft_version="1.21.1",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp))
+            catalog = ContentCatalog()
+            with patch("minecraft_server_creator.catalog.download_file", side_effect=_write_bytes_download(contents)):
+                installed = catalog.install(plan, profile)
+            with patch.object(catalog, "prepare_install", return_value=plan):
+                with patch("minecraft_server_creator.catalog.download_file") as download:
+                    result = catalog.update_datapack(
+                        profile,
+                        "modrinth",
+                        "dp123",
+                        installed.relative_to(Path(profile.server_dir).resolve()).as_posix(),
+                    )
+            self.assertFalse(result["updated"])
+            self.assertEqual(result["status"], "aktuell")
+            download.assert_not_called()
+            self.assertFalse((Path(profile.server_dir) / "backups" / "catalog-updates").exists())
+
+    def test_datapack_update_restores_archive_and_manifest_if_catalog_write_fails(self):
+        old_contents = _datapack_bytes("old")
+        new_contents = _datapack_bytes("new")
+        common = {
+            "source": "modrinth",
+            "kind": "datapack",
+            "project_id": "dp123",
+            "project_slug": "example-pack",
+            "project_title": "Example Pack",
+            "project_url": "https://modrinth.com/datapack/example-pack",
+            "algorithm": "sha512",
+            "required_dependencies": (),
+            "minecraft_version": "1.21.1",
+        }
+        old_plan = InstallPlan(
+            **common,
+            file_name="example-pack.zip",
+            file_version="1.0",
+            download_url="https://cdn.modrinth.com/data/dp123/example-pack.zip",
+            checksum=hashlib.sha512(old_contents).hexdigest(),
+        )
+        new_plan = InstallPlan(
+            **common,
+            file_name="example-pack-2.0.zip",
+            file_version="2.0",
+            download_url="https://cdn.modrinth.com/data/dp123/example-pack-2.0.zip",
+            checksum=hashlib.sha512(new_contents).hexdigest(),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp))
+            catalog = ContentCatalog()
+            with patch("minecraft_server_creator.catalog.download_file", side_effect=_write_bytes_download(old_contents)):
+                installed = catalog.install(old_plan, profile)
+            relative_path = installed.relative_to(Path(profile.server_dir).resolve()).as_posix()
+            manifest_path = Path(profile.server_dir) / "config" / "catalog-installed.json"
+            original_manifest = manifest_path.read_bytes()
+            write_manifest = ContentCatalog._write_manifest
+
+            def fail_catalog_write(path, data):
+                if Path(path).name == "catalog-installed.json":
+                    raise OSError("simulated manifest write failure")
+                return write_manifest(path, data)
+
+            with patch.object(catalog, "prepare_install", return_value=new_plan):
+                with patch("minecraft_server_creator.catalog.download_file", side_effect=_write_bytes_download(new_contents)):
+                    with patch.object(ContentCatalog, "_write_manifest", side_effect=fail_catalog_write):
+                        with self.assertRaisesRegex(CatalogError, "alter Stand wurde wiederhergestellt"):
+                            catalog.update_datapack(profile, "modrinth", "dp123", relative_path)
+
+            self.assertEqual(installed.read_bytes(), old_contents)
+            self.assertEqual(manifest_path.read_bytes(), original_manifest)
+
+    def test_datapack_update_refuses_a_manually_modified_archive(self):
+        original = _datapack_bytes("catalogued")
+        changed = _datapack_bytes("modified by hand")
+        plan = InstallPlan(
+            source="modrinth",
+            kind="datapack",
+            project_id="dp123",
+            project_slug="example-pack",
+            project_title="Example Pack",
+            project_url="https://modrinth.com/datapack/example-pack",
+            file_name="example-pack.zip",
+            file_version="1.0",
+            download_url="https://cdn.modrinth.com/data/dp123/example-pack.zip",
+            checksum=hashlib.sha512(original).hexdigest(),
+            algorithm="sha512",
+            required_dependencies=(),
+            minecraft_version="1.21.1",
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp))
+            catalog = ContentCatalog()
+            with patch("minecraft_server_creator.catalog.download_file", side_effect=_write_bytes_download(original)):
+                installed = catalog.install(plan, profile)
+            installed.write_bytes(changed)
+            with patch.object(catalog, "prepare_install", return_value=plan):
+                with patch("minecraft_server_creator.catalog.download_file") as download:
+                    with self.assertRaisesRegex(CatalogError, "wurde seit der Kataloginstallation verändert"):
+                        catalog.update_datapack(
+                            profile,
+                            "modrinth",
+                            "dp123",
+                            installed.relative_to(Path(profile.server_dir).resolve()).as_posix(),
+                        )
+            download.assert_not_called()
+            self.assertEqual(installed.read_bytes(), changed)
 
     def test_modrinth_plugin_search_uses_all_project_types_facet(self):
         response = {

@@ -1,17 +1,70 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import stat
 import tempfile
+from typing import Any
+
+import yaml
 
 from .catalog import CatalogError, ContentCatalog, InstallPlan, NoCompatibleVersionError
 from .models import ServerProfile
 
 GEYSER_PROJECT_ID = "wKkoqHrH"
 FABRIC_API_PROJECT_ID = "P7dR8mSH"
+_MAX_GEYSER_CONFIG_BYTES = 2 * 1024 * 1024
+_MISSING = object()
+
+
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        self.flatten_mapping(node)
+        mapping: dict[Any, Any] = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            try:
+                duplicate = key in mapping
+            except TypeError as exc:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark, "unhashable key", key_node.start_mark
+                ) from exc
+            if duplicate:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark, f"duplicate key {key!r}", key_node.start_mark
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
+GEYSER_SETTING_PATHS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "auth_type": (("java", "auth-type"), ("remote", "auth-type"), ("auth-type",)),
+    "primary_motd": (("motd", "primary-motd"), ("primary-motd",)),
+    "secondary_motd": (("motd", "secondary-motd"), ("secondary-motd",)),
+    "passthrough_motd": (("motd", "passthrough-motd"), ("passthrough-motd",)),
+    "passthrough_player_counts": (("motd", "passthrough-player-counts"), ("passthrough-player-counts",)),
+    "max_players": (("motd", "max-players"), ("max-players",)),
+    "server_name": (("gameplay", "server-name"), ("server-name",)),
+    "command_suggestions": (("gameplay", "command-suggestions"), ("command-suggestions",)),
+    "show_coordinates": (("gameplay", "show-coordinates"), ("show-coordinates",)),
+    "disable_bedrock_scaffolding": (("gameplay", "disable-bedrock-scaffolding"), ("disable-bedrock-scaffolding",)),
+    "nether_roof_workaround": (("gameplay", "nether-roof-workaround"), ("nether-roof-workaround",)),
+    "emotes_enabled": (("gameplay", "emotes-enabled"),),
+    "block_legacy_codes": (("gameplay", "block-legacy-codes"),),
+    "force_resource_packs": (("gameplay", "force-resource-packs"), ("force-resource-packs",)),
+    "enable_integrated_pack": (("gameplay", "enable-integrated-pack"),),
+    "forward_player_ping": (("gameplay", "forward-player-ping"), ("forward-player-ping",)),
+    "xbox_achievements_enabled": (("gameplay", "xbox-achievements-enabled"), ("xbox-achievements-enabled",)),
+    "default_locale": (("default-locale",),),
+    "log_player_ip_addresses": (("log-player-ip-addresses",),),
+    "pending_authentication_timeout": (("pending-authentication-timeout",),),
+    "notify_on_new_bedrock_update": (("notify-on-new-bedrock-update",),),
+    "debug_mode": (("debug-mode",),),
+}
 
 
 class GeyserError(RuntimeError):
@@ -243,6 +296,210 @@ class GeyserInstaller:
     @staticmethod
     def config_path(profile: ServerProfile) -> Path:
         return Path(profile.server_dir).expanduser() / "config" / "Geyser-Fabric" / "config.yml"
+
+    def _validated_config_path(self, profile: ServerProfile) -> Path:
+        root = self._root(profile)
+        config_dir = root / "config"
+        geyser_dir = config_dir / "Geyser-Fabric"
+        path = geyser_dir / "config.yml"
+        if config_dir.is_symlink() or geyser_dir.is_symlink() or path.is_symlink():
+            raise GeyserError("Geyser-Konfigurationsordner und -Datei dürfen keine symbolischen Links sein.")
+        if not config_dir.is_dir() or not geyser_dir.is_dir() or not path.is_file():
+            raise GeyserError(
+                "Die Geyser-Konfiguration wurde noch nicht erzeugt. Starte den Server einmal und stoppe ihn danach."
+            )
+        if path.resolve().parent != geyser_dir.resolve() or geyser_dir.resolve().parent != config_dir.resolve():
+            raise GeyserError("Die Geyser-Konfiguration liegt nicht sicher innerhalb des Serverprofils.")
+        return path
+
+    @staticmethod
+    def parse_configuration(text: str) -> dict[str, Any]:
+        if not isinstance(text, str) or len(text.encode("utf-8")) > _MAX_GEYSER_CONFIG_BYTES or "\x00" in text:
+            raise GeyserError("Die Geyser-YAML-Datei ist ungültig oder größer als 2 MiB.")
+        try:
+            data = yaml.load(text, Loader=_UniqueKeySafeLoader)
+        except yaml.YAMLError as exc:
+            raise GeyserError(f"Die Geyser-Konfiguration enthält ungültiges YAML: {exc}") from exc
+        if not isinstance(data, dict) or any(not isinstance(key, str) for key in data):
+            raise GeyserError("Die Geyser-Konfiguration muss ein YAML-Objekt mit Textschlüsseln enthalten.")
+        return data
+
+    @staticmethod
+    def _nested_value(data: dict[str, Any], path: tuple[str, ...]) -> Any:
+        current: Any = data
+        for part in path:
+            if not isinstance(current, dict) or part not in current:
+                return _MISSING
+            current = current[part]
+        return current
+
+    @classmethod
+    def _setting_path(cls, data: dict[str, Any], setting: str) -> tuple[str, ...] | None:
+        aliases = GEYSER_SETTING_PATHS.get(setting)
+        if aliases is None:
+            raise GeyserError(f"Geyser-Option '{setting}' wird nicht unterstützt.")
+        present = [path for path in aliases if cls._nested_value(data, path) is not _MISSING]
+        if len(present) > 1:
+            raise GeyserError(f"Die Geyser-Konfiguration enthält mehrere Varianten der Option '{setting}'.")
+        return present[0] if present else None
+
+    @classmethod
+    def settings_from_configuration(cls, data: dict[str, Any]) -> dict[str, Any]:
+        settings: dict[str, Any] = {}
+        for name in GEYSER_SETTING_PATHS:
+            path = cls._setting_path(data, name)
+            if path is not None:
+                settings[name] = cls._nested_value(data, path)
+        return settings
+
+    def read_configuration(self, profile: ServerProfile) -> dict[str, Any]:
+        path = self._validated_config_path(profile)
+        try:
+            content = path.read_bytes()
+            if len(content) > _MAX_GEYSER_CONFIG_BYTES:
+                raise GeyserError("Die Geyser-YAML-Datei ist größer als 2 MiB.")
+            text = content.decode("utf-8")
+        except GeyserError:
+            raise
+        except (OSError, UnicodeError) as exc:
+            raise GeyserError(f"Die Geyser-Konfiguration konnte nicht gelesen werden: {exc}") from exc
+        data = self.parse_configuration(text)
+        return {
+            "path": path.relative_to(self._root(profile)).as_posix(),
+            "content": text,
+            "sha256": hashlib.sha256(content).hexdigest(),
+            "settings": self.settings_from_configuration(data),
+        }
+
+    @staticmethod
+    def _replace_yaml_scalar(text: str, path: tuple[str, ...], value: Any) -> str:
+        lines = text.splitlines(keepends=True)
+        key = path[-1]
+        line_pattern = re.compile(rf"^(?P<indent>\s*)(?P<key>{re.escape(key)})\s*:\s*(?P<rest>.*?)(?P<newline>\r?\n)?$")
+        target_indices: list[int] = []
+        if len(path) == 1:
+            target_indices = [
+                index
+                for index, line in enumerate(lines)
+                if (match := line_pattern.match(line)) and not match.group("indent")
+            ]
+        else:
+            section = path[0]
+            section_pattern = re.compile(rf"^{re.escape(section)}\s*:\s*(?:#.*)?(?:\r?\n)?$")
+            starts = [index for index, line in enumerate(lines) if section_pattern.match(line)]
+            if len(starts) != 1:
+                raise GeyserError(f"Die Geyser-Konfiguration muss genau einen top-level-Abschnitt '{section}:' enthalten.")
+            start = starts[0]
+            end = len(lines)
+            top_level = re.compile(r"^[A-Za-z0-9_.-]+\s*:\s*(?:#.*)?(?:\r?\n)?$")
+            for index in range(start + 1, len(lines)):
+                if top_level.match(lines[index]):
+                    end = index
+                    break
+            child_indents = [
+                len(match.group(1))
+                for line in lines[start + 1 : end]
+                if line.strip() and not line.lstrip().startswith("#")
+                if (match := re.match(r"^(\s+)[A-Za-z0-9_-]+\s*:", line))
+            ]
+            if not child_indents:
+                raise GeyserError(f"Der Geyser-Abschnitt '{section}:' enthält keine unterstützten Optionen.")
+            expected_indent = min(child_indents)
+            target_indices = [
+                index
+                for index in range(start + 1, end)
+                if (match := line_pattern.match(lines[index])) and len(match.group("indent")) == expected_indent
+            ]
+
+        if len(target_indices) != 1:
+            raise GeyserError(f"Die Geyser-Option '{'.'.join(path)}' fehlt oder kommt mehrfach vor.")
+        index = target_indices[0]
+        match = line_pattern.match(lines[index])
+        assert match is not None
+        raw_value = match.group("rest")
+        quote: str | None = None
+        escaped = False
+        comment_at: int | None = None
+        for offset, character in enumerate(raw_value):
+            if quote == '"':
+                if escaped:
+                    escaped = False
+                elif character == "\\":
+                    escaped = True
+                elif character == '"':
+                    quote = None
+            elif quote == "'":
+                if character == "'":
+                    quote = None
+            elif character in {'"', "'"}:
+                quote = character
+            elif character == "#" and (offset == 0 or raw_value[offset - 1].isspace()):
+                comment_at = offset
+                break
+        comment = raw_value[comment_at:].strip() if comment_at is not None else ""
+        newline = match.group("newline") or "\n"
+        suffix = f"  {comment}" if comment else ""
+        lines[index] = (
+            f"{match.group('indent')}{key}: {json.dumps(value, ensure_ascii=False)}{suffix}{newline}"
+        )
+        return "".join(lines)
+
+    @classmethod
+    def patch_configuration_settings(cls, text: str, changes: dict[str, Any]) -> str:
+        data = cls.parse_configuration(text)
+        if not isinstance(changes, dict) or not changes:
+            raise GeyserError("Es wurden keine Geyser-Optionen zum Speichern übergeben.")
+        expected_types: dict[str, type] = {
+            "auth_type": str,
+            "primary_motd": str,
+            "secondary_motd": str,
+            "passthrough_motd": bool,
+            "passthrough_player_counts": bool,
+            "max_players": int,
+            "server_name": str,
+            "command_suggestions": bool,
+            "show_coordinates": bool,
+            "disable_bedrock_scaffolding": bool,
+            "nether_roof_workaround": bool,
+            "emotes_enabled": bool,
+            "block_legacy_codes": bool,
+            "force_resource_packs": bool,
+            "enable_integrated_pack": bool,
+            "forward_player_ping": bool,
+            "xbox_achievements_enabled": bool,
+            "default_locale": str,
+            "log_player_ip_addresses": bool,
+            "pending_authentication_timeout": int,
+            "notify_on_new_bedrock_update": bool,
+            "debug_mode": bool,
+        }
+        unknown = set(changes) - set(expected_types)
+        if unknown:
+            raise GeyserError(f"Unbekannte Geyser-Option(en): {', '.join(sorted(unknown))}")
+        updated = text
+        for setting, value in changes.items():
+            expected = expected_types[setting]
+            if not isinstance(value, expected) or (expected is int and isinstance(value, bool)):
+                raise GeyserError(f"Der Wert für Geyser-Option '{setting}' hat einen ungültigen Typ.")
+            if setting == "auth_type" and value not in {"online", "floodgate", "offline"}:
+                raise GeyserError("Geyser-Authentifizierung muss online, floodgate oder offline sein.")
+            if setting in {"primary_motd", "secondary_motd", "server_name"} and (len(value) > 128 or "\n" in value or "\r" in value):
+                raise GeyserError(f"Geyser-Option '{setting}' darf höchstens 128 Zeichen und keine Zeilenumbrüche enthalten.")
+            if setting == "default_locale" and (not value or len(value) > 32 or not re.fullmatch(r"[A-Za-z0-9_-]+", value)):
+                raise GeyserError("Die Geyser-Standardsprache enthält einen ungültigen Wert.")
+            if setting == "max_players" and not 1 <= value <= 10000:
+                raise GeyserError("Geyser-Maximalspielerzahl muss zwischen 1 und 10000 liegen.")
+            if setting == "pending_authentication_timeout" and not 1 <= value <= 3600:
+                raise GeyserError("Geyser-Authentifizierungszeitlimit muss zwischen 1 und 3600 Sekunden liegen.")
+            current_data = cls.parse_configuration(updated)
+            path = cls._setting_path(current_data, setting)
+            if path is None:
+                raise GeyserError(
+                    f"Die installierte Geyser-Version enthält die Option '{setting}' nicht. Verwende den erweiterten YAML-Editor nur mit dokumentierten Optionen dieser Version."
+                )
+            updated = cls._replace_yaml_scalar(updated, path, value)
+        cls.parse_configuration(updated)
+        return updated
 
     @staticmethod
     def _patch_bedrock_settings(text: str, port: int) -> str:
