@@ -36,14 +36,16 @@ test('SSH password is OS-encrypted before it is written, bound to its profile an
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mcsc-password-store-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'ssh-password.safe');
-  const store = createSshPasswordStore({ safeStorage: encryptedMock(), filePath: file, platform: 'linux' });
+  const store = createSshPasswordStore({ safeStorage: encryptedMock(), filePath: file, platform: process.platform });
   const password = 'private-test-password-42';
 
   assert.deepEqual(await store.status(profile), { available: true, saved: false });
   await store.save(profile, password);
   const contents = await fs.readFile(file, 'utf8');
   assert.equal(contents.includes(password), false);
-  assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') {
+    assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+  }
   assert.deepEqual(await store.status(profile), { available: true, saved: true });
   assert.equal(await store.get(profile), password);
   assert.equal(await store.get({ ...profile, host: 'other.example.net' }), null);
