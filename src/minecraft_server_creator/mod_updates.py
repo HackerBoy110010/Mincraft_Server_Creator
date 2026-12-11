@@ -58,6 +58,7 @@ class ModUpdateOutcome:
 class PreparedModUpdates:
     profile_slug: str
     manifest_bytes: bytes | None
+    # Managed records included in this operation's rollback snapshot.
     mod_records: tuple[dict[str, Any], ...]
     candidates: tuple[ModUpdateCandidate, ...]
     skipped: tuple[ModUpdateOutcome, ...]
@@ -545,7 +546,7 @@ class SafeModUpdater:
         return PreparedModUpdates(
             profile.slug,
             manifest_bytes,
-            records,
+            records_to_prepare,
             tuple(candidates),
             tuple(skipped),
         )

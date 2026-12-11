@@ -226,21 +226,25 @@ class SafeModUpdaterTests(unittest.TestCase):
             self.assertTrue(any("Server wird gestartet" in message for message in messages))
             self.assertTrue(any("Serverstartprüfung erfolgreich" in message for message in messages))
 
-    def test_single_mod_update_only_targets_selected_catalog_entry(self):
+    def test_single_mod_update_ignores_unrelated_missing_managed_files(self):
         with tempfile.TemporaryDirectory() as temp:
-            profile, manager, catalog, original, _unmanaged_path, _unmanaged_bytes = self._fixture(Path(temp))
+            profile, manager, catalog, _original, _unmanaged_path, _unmanaged_bytes = self._fixture(Path(temp))
+            beta_path = Path(profile.server_dir) / "mods" / "beta-1.0.jar"
+            beta_path.unlink()
             updater = SafeModUpdater(manager, catalog, readiness_check=lambda *_args: (True, "Done"))
             prepared = updater.prepare(profile, only_path="mods/alpha-1.0.jar")
 
             self.assertEqual(catalog.prepared, ["alpha"])
             self.assertEqual([item.plan.project_id for item in prepared.candidates], ["alpha"])
-            self.assertEqual(len(prepared.mod_records), 2)  # all managed mods remain in the rollback snapshot
+            self.assertEqual([item["path"] for item in prepared.mod_records], ["mods/alpha-1.0.jar"])
             report = updater.apply(profile, prepared, require_stopped=True)
 
             self.assertEqual(catalog.installed, ["alpha"])
             self.assertEqual(report.outcomes[0].status, "aktualisiert")
             self.assertEqual((Path(profile.server_dir) / "mods" / "alpha-2.0.jar").read_bytes(), catalog.contents["alpha"])
-            self.assertEqual((Path(profile.server_dir) / "mods" / "beta-1.0.jar").read_bytes(), original["beta"])
+            self.assertFalse(beta_path.exists())
+            transaction = json.loads((report.backup_dir / "transaction.json").read_text(encoding="utf-8"))
+            self.assertEqual([item["path"] for item in transaction["original_files"]], ["mods/alpha-1.0.jar"])
             self.assertFalse(manager.services.active)
 
     def test_alpha_fallback_requires_opt_in_and_is_passed_to_safe_install(self):
