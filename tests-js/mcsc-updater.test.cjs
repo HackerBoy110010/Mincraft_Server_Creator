@@ -62,6 +62,35 @@ test('rejects non-HTTPS and non-GitHub update sources before making a request', 
   await assert.rejects(readGithubUrl('https://example.com/file.whl', { maxBytes: 100 }), /HTTPS von GitHub/);
 });
 
+test('Content-Length is advisory; actual streamed bytes control progress and the size limit', async (t) => {
+  const bytes = Buffer.from('small-update-asset');
+  const tooLarge = Buffer.alloc(bytes.length + 1, 0x61);
+  stubFetch(t, [
+    {
+      match: (url) => url.endsWith('/length-mismatch.whl'),
+      respond: () => response(bytes, 200, { 'content-length': String(bytes.length + 17) }),
+    },
+    {
+      match: (url) => url.endsWith('/oversized.whl'),
+      respond: () => response(tooLarge, 200, { 'content-length': '1' }),
+    },
+  ]);
+  const assetUrl = 'https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/download/v0.2.5/';
+  const progress = [];
+  const downloaded = await readGithubUrl(`${assetUrl}length-mismatch.whl`, {
+    accept: 'application/octet-stream',
+    maxBytes: 1024,
+    progress: (update) => progress.push(update),
+  });
+  assert.deepEqual(downloaded, bytes);
+  assert.equal(progress.at(-1).received, bytes.length);
+  assert.equal(progress.at(-1).total, bytes.length);
+  await assert.rejects(
+    readGithubUrl(`${assetUrl}oversized.whl`, { accept: 'application/octet-stream', maxBytes: bytes.length }),
+    /zulässige Downloadgröße/,
+  );
+});
+
 test('server update check reports no release without modifying the remote environment', async (t) => {
   stubFetch(t, [{
     match: (url) => url.includes('/releases/latest'),
@@ -92,8 +121,17 @@ test('remote server update verifies release manifest and wheel hash before insta
   const wheel = Buffer.from('verified-wheel-content');
   stubFetch(t, [
     { match: (url) => url.includes('/releases/latest'), respond: () => response(JSON.stringify(release())) },
-    { match: (url) => url.endsWith('/mcsc-release-manifest.json'), respond: () => response(manifestFor('0.2.0', wheel)) },
-    { match: (url) => url.endsWith('minecraft_server_creator-0.2.0-py3-none-any.whl'), respond: () => response(wheel) },
+    {
+      match: (url) => url.endsWith('/mcsc-release-manifest.json'),
+      respond: () => {
+        const manifest = manifestFor('0.2.0', wheel);
+        return response(manifest, 200, { 'content-length': String(Buffer.byteLength(manifest) + 13) });
+      },
+    },
+    {
+      match: (url) => url.endsWith('minecraft_server_creator-0.2.0-py3-none-any.whl'),
+      respond: () => response(wheel, 200, { 'content-length': String(wheel.length + 1) }),
+    },
   ]);
   const installations = [];
   const bridge = {

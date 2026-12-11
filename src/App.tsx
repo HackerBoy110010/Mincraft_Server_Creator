@@ -960,6 +960,7 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
   const [installed, setInstalled] = useState<InstalledLibraryItem[]>([]);
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [updatePhase, setUpdatePhase] = useState('');
 
   const refreshInstalled = async () => {
     if (!connected) return;
@@ -989,13 +990,23 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
   const install = async (project: Project) => {
     if (!window.confirm(`Modrinth-Projekt installieren?\n\n${project.title}\n${project.summary || 'Keine Beschreibung'}\n\nMCSC wählt die neueste kompatible stabile Datei. Der Server muss gestoppt sein; vorhandene Dateien werden nicht still überschrieben.`)) return;
     setBusy(`install:${project.project_id}`);
+    setUpdatePhase('Kompatibilität wird geprüft; Download und Prüfsummenprüfung werden vorbereitet.');
+    setNotice({
+      kind: 'info',
+      title: `${project.title} wird installiert`,
+      subtitle: 'MCSC prüft die passende Datei, lädt sie herunter und kontrolliert ihre Prüfsumme. Bitte App und SSH-Verbindung geöffnet lassen.',
+    });
     try {
       const result = await bridgeCall<{ path: string; project_title: string; file_version: string; required_dependencies: string[] }>('library.install', { kind, project_id: project.project_id, confirmed: true });
       setNotice({ kind: 'success', title: `${result.project_title} installiert`, subtitle: `${result.file_version} · ${result.path}${result.required_dependencies?.length ? ` · notwendige Abhängigkeiten: ${result.required_dependencies.join(', ')}` : ''}` });
+      setUpdatePhase('Installation abgeschlossen; die installierte Bibliothek wird neu eingelesen.');
       await refreshInstalled();
     } catch (error) {
       setNotice({ kind: 'error', title: 'Modrinth-Installation fehlgeschlagen', subtitle: errorText(error) });
-    } finally { setBusy(''); }
+    } finally {
+      setBusy('');
+      setUpdatePhase('');
+    }
   };
 
   const updateInstalled = async (item: InstalledLibraryItem) => {
@@ -1014,6 +1025,16 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
     if (!window.confirm(`Nur „${title}“ auf die neueste kompatible stabile Version aktualisieren?\n\nInstalliert: ${item.file_version || 'unbekannt'}\nDatei: ${path}\n\n${serverBehavior}\nVorher wird eine private Sicherung angelegt.`)) return;
 
     setBusy(`update:${path}`);
+    setUpdatePhase(itemKind === 'mod'
+      ? 'Kompatibilität wird geprüft; MCSC bereitet die private Rückroll-Sicherung vor.'
+      : 'Kompatible Datapack-Version wird geprüft und vorbereitet.');
+    setNotice({
+      kind: 'info',
+      title: `${title} wird aktualisiert`,
+      subtitle: itemKind === 'mod'
+        ? 'MCSC prüft die Version, sichert den bisherigen Stand und testet danach den Serverstart. Der Server bleibt anschließend gestoppt. Das kann einige Minuten dauern – bitte App und SSH-Verbindung geöffnet lassen.'
+        : 'MCSC lädt die kompatible Datei, prüft sie und sichert den bisherigen Stand. Der Server bleibt gestoppt. Bitte App und SSH-Verbindung geöffnet lassen.',
+    });
     try {
       const result = await bridgeCall<{
         updated: boolean;
@@ -1042,11 +1063,15 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
       } else {
         setNotice({ kind: 'warning', title: `Kein Update für ${result.project_title || title} durchgeführt`, subtitle: result.detail || `Status: ${result.status}` });
       }
+      setUpdatePhase('Update abgeschlossen; die installierte Bibliothek wird neu eingelesen.');
       await refreshInstalled();
       onRefresh();
     } catch (error) {
       setNotice({ kind: 'error', title: `Update von ${title} fehlgeschlagen`, subtitle: errorText(error) });
-    } finally { setBusy(''); }
+    } finally {
+      setBusy('');
+      setUpdatePhase('');
+    }
   };
 
   const progressData = progressEvent?.data;
@@ -1059,7 +1084,7 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
       {notice && <InlineNotification kind={notice.kind} lowContrast hideCloseButton title={notice.title} subtitle={notice.subtitle} />}
       {!connected && <InlineNotification kind="info" lowContrast hideCloseButton title="Wartet auf Serververbindung" subtitle="MCSC liest zuerst Minecraft-Version und Loader des ausgewählten Profils." />}
       {connected && snapshot && snapshot.server.state !== 'stopped' && <InlineNotification kind="warning" lowContrast hideCloseButton title="Änderungen vorübergehend deaktiviert" subtitle="Installieren und Aktualisieren sind aus Sicherheitsgründen nur bei sicher gestopptem systemd-Dienst möglich. Die Suche bleibt verfügbar." />}
-      {progressEvent?.event === 'progress' && <div className="bridge-progress"><span>{String(progressData?.phase || 'Übertragung')}{progressData?.file ? ` · ${String(progressData.file)}` : ''}</span><progress max={progressTotal || undefined} value={progressReceived ?? undefined} /><small>{progressReceived !== null ? `${formatBytes(progressReceived)}${progressTotal ? ` / ${formatBytes(progressTotal)}` : ''}` : 'Bitte warten …'}</small></div>}
+      {(busy.startsWith('update:') || busy.startsWith('install:')) && <div className="bridge-progress" role="status" aria-live="polite"><span>{String((progressEvent?.event === 'progress' && progressData?.phase) || updatePhase || 'MCSC bereitet den Vorgang vor …')}{progressEvent?.event === 'progress' && progressData?.file ? ` · ${String(progressData.file)}` : ''}</span>{progressReceived !== null && progressTotal !== null ? <progress max={progressTotal} value={Math.min(progressReceived, progressTotal)} aria-label="Katalog-Downloadfortschritt" /> : <progress aria-label="Katalogvorgang läuft" />}<small>{progressReceived !== null ? `${formatBytes(progressReceived)}${progressTotal ? ` / ${formatBytes(progressTotal)}` : ' heruntergeladen'}` : busy.startsWith('update:') ? 'MCSC prüft und sichert den Stand. Die Leiste bleibt aktiv, auch wenn für diesen Schritt keine Prozentzahl verfügbar ist.' : 'MCSC prüft den Katalog und verifiziert die heruntergeladene Datei. Bitte Verbindung offen lassen.'}</small></div>}
       <Tile className="section-tile page-tile library-tile">
         <form className="library-filters" onSubmit={(event) => void search(event)}>
           <Select id="catalog-source" labelText="Quelle" value="modrinth" disabled><SelectItem value="modrinth" text="Modrinth" /></Select>
@@ -1068,7 +1093,7 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
           <Button kind="primary" type="submit" renderIcon={Search} disabled={!connected || Boolean(busy)}>{busy === 'search' ? 'Sucht …' : 'Suchen'}</Button>
         </form>
         <div className="catalog-profile-summary"><Tag type="cool-gray">{snapshot?.profile.minecraft_version || 'Minecraft-Version —'}</Tag><Tag type="cool-gray">{snapshot?.profile.loader_family || snapshot?.profile.server_type || 'Loader —'}</Tag><p>Nur kompatible stabile Releases. Erforderliche Abhängigkeiten werden vor der Installation angezeigt.</p></div>
-        {projects.length ? <div className="project-list">{projects.map((project) => <article className="project-card" key={`${project.source}-${project.project_id}`}><div className="project-card-copy"><div className="project-title-row"><h3>{project.title}</h3><Tag type="cool-gray">{project.kind}</Tag></div><p>{project.summary || 'Keine Kurzbeschreibung verfügbar.'}</p><small>{project.downloads.toLocaleString()} Downloads · Projekt-ID {project.project_id}</small></div><Button kind="tertiary" disabled={Boolean(busy) || snapshot?.server.state !== 'stopped'} onClick={() => void install(project)}>{busy === `install:${project.project_id}` ? 'Installiert …' : 'Installieren'}</Button></article>)}</div> : <div className="empty-state empty-state--compact"><span className="empty-icon"><Catalog size={24} /></span><h3>{connected ? 'Modrinth-Projekte suchen' : 'Bibliothek wartet auf Serververbindung'}</h3><p>{connected ? 'Die Suche wird auf Minecraft-Version, Inhaltstyp und Loader des Profils gefiltert.' : 'Verbinde dich, damit kompatible Inhalte ausgewählt werden können.'}</p></div>}
+        {projects.length ? <div className="project-list">{projects.map((project) => <article className="project-card" key={`${project.source}-${project.project_id}`}><div className="project-card-copy"><div className="project-title-row"><h3>{project.title}</h3><Tag type="cool-gray">{project.kind}</Tag></div><p>{project.summary || 'Keine Kurzbeschreibung verfügbar.'}</p><small>{project.downloads.toLocaleString()} Downloads · Projekt-ID {project.project_id}</small></div><Button kind="tertiary" disabled={Boolean(busy) || snapshot?.server.state !== 'stopped'} onClick={() => void install(project)}>{busy === `install:${project.project_id}` ? 'Installiere …' : 'Installieren'}</Button></article>)}</div> : <div className="empty-state empty-state--compact"><span className="empty-icon"><Catalog size={24} /></span><h3>{connected ? 'Modrinth-Projekte suchen' : 'Bibliothek wartet auf Serververbindung'}</h3><p>{connected ? 'Die Suche wird auf Minecraft-Version, Inhaltstyp und Loader des Profils gefiltert.' : 'Verbinde dich, damit kompatible Inhalte ausgewählt werden können.'}</p></div>}
       </Tile>
       <Tile className="section-tile page-tile">
         <div className="section-title-row"><div><p className="eyebrow">KATALOG-MANIFEST</p><h2>Installierte Bibliotheksdateien</h2></div><Button kind="ghost" size="sm" disabled={!connected || Boolean(busy)} onClick={() => void refreshInstalled()}>Aktualisieren</Button></div>
@@ -1642,7 +1667,6 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState('');
   const [progressEvent, setProgressEvent] = useState<BridgeEvent | null>(null);
-  const progressTimer = useRef<number | null>(null);
   const [selectedPair, setSelectedPair] = useState<ThemePair | null>(() => getStoredThemePair());
   const [darkMode, setDarkMode] = useState(false);
   const [desktopPlatform, setDesktopPlatform] = useState<string | null>(null);
@@ -1652,21 +1676,18 @@ export default function App() {
     setDesktopPlatform(window.mcsc.platform);
     window.mcsc.getConnection().then((saved) => { if (saved) setConnection(saved); }).catch(() => undefined);
     const unsubscribe = window.mcsc.onBridgeEvent((event) => {
-      if (event.event === 'progress') {
-        setProgressEvent(event);
-        if (progressTimer.current !== null) window.clearTimeout(progressTimer.current);
-        progressTimer.current = window.setTimeout(() => setProgressEvent(null), 2500);
+      if (event.event === 'progress') setProgressEvent(event);
+      if (event.event === 'request.complete') {
+        setProgressEvent((current) => current?.id === event.id ? null : current);
       }
       if (event.event === 'connection.closed') {
         setConnected(false);
         setSnapshot(null);
+        setProgressEvent(null);
         setConnectionIssue({ kind: 'warning', title: 'SSH-Verbindung beendet', subtitle: event.message || 'Verbinde den Server erneut, um weiterzuarbeiten.' });
       }
     });
-    return () => {
-      unsubscribe();
-      if (progressTimer.current !== null) window.clearTimeout(progressTimer.current);
-    };
+    return unsubscribe;
   }, []);
 
   const currentTheme = useMemo(() => {

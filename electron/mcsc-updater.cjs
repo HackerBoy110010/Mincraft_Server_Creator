@@ -78,12 +78,14 @@ async function readGithubUrl(rawUrl, { accept, maxBytes, progress } = {}) {
         throw new Error(`GitHub konnte MCSC-Updates nicht laden (HTTP ${response.status}).`);
       }
       const contentLength = Number(response.headers.get('content-length'));
-      const total = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : 0;
-      if (total > maxBytes) throw new Error('Das MCSC-Update überschreitet die zulässige Downloadgröße.');
+      // Content-Length is only a progress hint: fetch may transparently decode a response,
+      // so the header can differ from the bytes delivered by the response stream.
+      // Enforce the limit on bytes actually read and verify release assets with their SHA-256.
+      const total = Number.isSafeInteger(contentLength) && contentLength > 0 && contentLength <= maxBytes ? contentLength : 0;
       if (!response.body) {
         const data = Buffer.from(await response.arrayBuffer());
         if (data.length > maxBytes) throw new Error('Das MCSC-Update überschreitet die zulässige Downloadgröße.');
-        if (progress) progress({ phase: 'Download', received: data.length, total });
+        if (progress) progress({ phase: 'Download', received: data.length, total: data.length });
         return data;
       }
       const reader = response.body.getReader();
@@ -101,7 +103,9 @@ async function readGithubUrl(rawUrl, { accept, maxBytes, progress } = {}) {
         chunks.push(chunk);
         if (progress) progress({ phase: 'Download', received, total });
       }
-      if (total && received !== total) throw new Error('Der MCSC-Update-Download war unvollständig.');
+      // The response stream ending is not proof of asset integrity. SHA-256 validation by the
+      // caller is authoritative; report the actual byte count so the progress UI settles correctly.
+      if (progress) progress({ phase: 'Download', received, total: received });
       return Buffer.concat(chunks, received);
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw new Error('Der GitHub-Download wurde wegen einer Zeitüberschreitung abgebrochen.');

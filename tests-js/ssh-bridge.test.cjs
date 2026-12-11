@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Writable } = require('node:stream');
+const { StringDecoder } = require('node:string_decoder');
 const { SshBridge, buildMCSCInfoCommand, buildMCSCInstallCommand } = require('../electron/ssh-bridge.cjs');
 
 test('SSH agent errors fall through to a safe authentication failure without an uncaught main-process error', async (t) => {
@@ -143,6 +144,38 @@ test('remote MCSC wheel upload streams bounded chunks with progress and private 
     [bytes.length, bytes.length],
   ]);
   assert.equal(sftpClosed, true);
+});
+
+test('bridge progress remains tied to its request until the matching response completes', async () => {
+  const events = [];
+  let requestLine = '';
+  const bridge = Object.create(SshBridge.prototype);
+  bridge.channel = {
+    write(line, _encoding, callback) {
+      requestLine = line;
+      callback();
+    },
+  };
+  bridge.closed = false;
+  bridge.nextId = 0;
+  bridge.pending = new Map();
+  bridge.buffer = '';
+  bridge.decoder = new StringDecoder('utf8');
+  bridge.onEvent = (event) => events.push(event);
+
+  const response = bridge.request('library.update', { confirmed: true });
+  assert.deepEqual(JSON.parse(requestLine), { id: 1, method: 'library.update', params: { confirmed: true } });
+  bridge.onStdout(Buffer.from(
+    '{"event":"progress","id":1,"data":{"phase":"Mod-Update wird geprüft"}}\n'
+      + '{"id":1,"ok":true,"result":{"updated":true}}\n',
+  ));
+
+  assert.deepEqual(await response, { updated: true });
+  assert.deepEqual(events, [
+    { event: 'progress', id: 1, data: { phase: 'Mod-Update wird geprüft' } },
+    { event: 'request.complete', id: 1 },
+  ]);
+  assert.equal(bridge.pending.size, 0);
 });
 
 test('remote MCSC install info parser requires a valid version and capability flags', async () => {

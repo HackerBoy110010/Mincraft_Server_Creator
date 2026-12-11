@@ -503,6 +503,7 @@ class SshBridge {
       if (!pending) continue;
       clearTimeout(pending.timer);
       this.pending.delete(requestId);
+      if (typeof this.onEvent === 'function') this.onEvent({ event: 'request.complete', id: pending.id });
       if (message.ok === true) pending.resolve(message.result);
       else pending.reject(new Error(message.error && message.error.message ? message.error.message : 'SSH-Bridge-Anfrage fehlgeschlagen.'));
     }
@@ -515,15 +516,17 @@ class SshBridge {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(String(id));
+        if (typeof this.onEvent === 'function') this.onEvent({ event: 'request.complete', id });
         reject(new Error(`Zeitüberschreitung bei ${method}.`));
       }, timeoutMs);
-      this.pending.set(String(id), { resolve, reject, timer });
+      this.pending.set(String(id), { id, resolve, reject, timer });
       const line = `${JSON.stringify({ id, method, params })}\n`;
       this.channel.write(line, 'utf8', (error) => {
         if (!error) return;
         const pending = this.pending.get(String(id));
         if (pending) clearTimeout(pending.timer);
         this.pending.delete(String(id));
+        if (pending && typeof this.onEvent === 'function') this.onEvent({ event: 'request.complete', id });
         reject(error);
       });
     });
@@ -532,8 +535,9 @@ class SshBridge {
   rejectPending(error) {
     for (const [id, pending] of this.pending) {
       clearTimeout(pending.timer);
-      pending.reject(error);
       this.pending.delete(id);
+      if (typeof this.onEvent === 'function') this.onEvent({ event: 'request.complete', id: pending.id });
+      pending.reject(error);
     }
   }
 

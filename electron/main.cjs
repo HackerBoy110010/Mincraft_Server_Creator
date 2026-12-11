@@ -7,20 +7,14 @@ const { applyRemoteMCSCUpdate, checkRemoteMCSCUpdate } = require('./mcsc-updater
 const { LocalDownloadStore } = require('./download-store.cjs');
 const { validateSshCredentials } = require('./ssh-auth.cjs');
 const { SshBridge } = require('./ssh-bridge.cjs');
+const { BRIDGE_METHODS } = require('./bridge-allowlist.cjs');
 
 const APP_NAME = 'MCSC Dashboard';
 const PROFILE_SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const USERNAME = /^[a-zA-Z0-9._-]{1,32}$/;
 const LABEL = /^[^\u0000-\u001f\u007f]{1,64}$/;
 const HOST = /^(?:[a-zA-Z0-9_](?:[a-zA-Z0-9_.-]{0,251}[a-zA-Z0-9_])?|\[[0-9a-fA-F:.]+\])$/;
-const BRIDGE_METHODS = new Set([
-  'bridge.hello', 'profiles.list', 'dashboard.snapshot', 'server.logs', 'server.start', 'server.stop',
-  'server.restart', 'server.autostart', 'eula.accept', 'settings.get', 'settings.update', 'rcon.enable', 'players.list',
-  'players.permissions', 'players.permission_action', 'library.search', 'library.install', 'library.installed',
-  'files.list', 'files.trash.list', 'files.read', 'files.write', 'files.mkdir', 'files.rename', 'files.delete', 'files.restore',
-  'files.upload.begin', 'files.upload.chunk', 'files.upload.finish', 'files.upload.cancel',
-  'files.download.begin', 'files.download.chunk', 'files.download.finish',
-]);
+const LONG_RUNNING_BRIDGE_METHODS = new Set(['library.install', 'library.update', 'server.backup', 'server.version.update']);
 
 let mainWindow;
 let activeBridge = null;
@@ -213,19 +207,23 @@ app.whenReady().then(() => {
     const safeParams = params && typeof params === 'object' && !Array.isArray(params) ? params : {};
     if (method === 'mcsc.update.check') return checkRemoteMCSCUpdate(bridge);
     if (method === 'mcsc.update.apply') {
-      const result = await applyRemoteMCSCUpdate(bridge, {
-        version: safeParams.version,
-        confirmed: safeParams.confirmed,
-      }, (data) => mainWindow?.webContents.send('mcsc:bridge:event', { event: 'progress', id: 'mcsc-update', data }));
-      if (result.updated === true) {
-        activeBridge = null;
-        activeProfile = null;
-        bridge.close();
+      try {
+        const result = await applyRemoteMCSCUpdate(bridge, {
+          version: safeParams.version,
+          confirmed: safeParams.confirmed,
+        }, (data) => mainWindow?.webContents.send('mcsc:bridge:event', { event: 'progress', id: 'mcsc-update', data }));
+        if (result.updated === true) {
+          activeBridge = null;
+          activeProfile = null;
+          bridge.close();
+        }
+        return result;
+      } finally {
+        mainWindow?.webContents.send('mcsc:bridge:event', { event: 'request.complete', id: 'mcsc-update' });
       }
-      return result;
     }
     if (!BRIDGE_METHODS.has(method)) throw new Error('Diese Dashboard-Funktion ist nicht freigegeben.');
-    const timeoutMs = method === 'library.install' ? 300_000 : 30_000;
+    const timeoutMs = LONG_RUNNING_BRIDGE_METHODS.has(method) ? 600_000 : 30_000;
     return bridge.request(method, { ...safeParams, profile: activeProfile.mcscProfile }, { timeoutMs });
   });
   ipcMain.handle('mcsc:app:update:version', () => app.getVersion());
