@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -6,6 +6,7 @@ const { createDesktopUpdater } = require('./app-updater.cjs');
 const { applyRemoteMCSCUpdate, checkRemoteMCSCUpdate } = require('./mcsc-updater.cjs');
 const { LocalDownloadStore } = require('./download-store.cjs');
 const { validateSshCredentials } = require('./ssh-auth.cjs');
+const { createSshPasswordStore } = require('./ssh-password-store.cjs');
 const { SshBridge } = require('./ssh-bridge.cjs');
 const { BRIDGE_METHODS } = require('./bridge-allowlist.cjs');
 
@@ -20,6 +21,7 @@ let mainWindow;
 let activeBridge = null;
 let activeProfile = null;
 let desktopUpdater = null;
+let sshPasswordStore = null;
 const downloadStore = new LocalDownloadStore();
 
 function profileFile() {
@@ -67,6 +69,19 @@ function validateProfile(candidate) {
   };
 }
 
+function validatePasswordIdentity(candidate) {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    throw new Error('Das SSH-Profil für den Passwortspeicher ist ungültig.');
+  }
+  const host = typeof candidate.host === 'string' ? candidate.host.trim() : '';
+  const username = typeof candidate.username === 'string' ? candidate.username.trim() : '';
+  const port = Number(candidate.port);
+  if (!HOST.test(host) || !USERNAME.test(username) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('Gib einen gültigen SSH-Host, Benutzernamen und Port ein, bevor der Passwortspeicher geprüft wird.');
+  }
+  return { host, username, port };
+}
+
 function readConnection() {
   try {
     const text = fs.readFileSync(profileFile(), 'utf8');
@@ -95,13 +110,33 @@ async function beginLocalDownload(fileName, size, sha256) {
   });
 }
 
-async function connectToServer(candidate, credentials) {
+async function connectToServer(candidate, credentials, options = {}) {
   let profile;
   let secrets;
+  let rememberPassword = false;
   try {
-    // validateProfile returns an allowlisted profile; credentials remain separate and are never written to disk.
+    // validateProfile returns an allowlisted profile; passwords remain separate from the saved connection profile.
     profile = validateProfile(candidate);
-    secrets = validateSshCredentials(credentials, profile.keySource);
+    if (!options || typeof options !== 'object' || Array.isArray(options)
+      || Object.keys(options).some((key) => key !== 'rememberPassword')
+      || (options.rememberPassword !== undefined && typeof options.rememberPassword !== 'boolean')) {
+      throw new Error('Die Option zum sicheren Merken des SSH-Passworts ist ungültig.');
+    }
+    rememberPassword = options.rememberPassword === true;
+    if (rememberPassword && profile.keySource !== 'password') {
+      throw new Error('Nur SSH-Passwörter können im Betriebssystem-Schlüsselbund gespeichert werden.');
+    }
+    secrets = validateSshCredentials(credentials, profile.keySource, { allowMissingPassword: true });
+    if (profile.keySource === 'password' && secrets.password === undefined) {
+      const remembered = await sshPasswordStore?.get(profile);
+      if (typeof remembered !== 'string' || remembered.length === 0) {
+        throw new Error('Gib das SSH-Anmeldepasswort ein oder speichere es nach einer erfolgreichen Anmeldung sicher auf diesem Gerät.');
+      }
+      secrets = { ...secrets, password: remembered };
+    }
+    if (rememberPassword && (!sshPasswordStore || !await sshPasswordStore.isEncryptionAvailable())) {
+      throw new Error('Das Passwort kann auf diesem Gerät nicht sicher gespeichert werden. Verwende einen unterstützten Betriebssystem-Schlüsselbund oder verbinde ohne Speicheroption.');
+    }
     saveConnection(profile);
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'Verbindungsprofil ist ungültig.' };
@@ -135,7 +170,16 @@ async function connectToServer(candidate, credentials) {
     }
     activeBridge = bridge;
     activeProfile = profile;
-    return { ok: true, hello, profile: selected };
+    let credentialWarning;
+    if (rememberPassword) {
+      try { await sshPasswordStore.save(profile, secrets.password); }
+      catch (error) {
+        credentialWarning = error instanceof Error
+          ? error.message
+          : 'Das SSH-Passwort konnte nicht sicher gespeichert werden.';
+      }
+    }
+    return { ok: true, hello, profile: selected, ...(credentialWarning ? { credentialWarning } : {}) };
   } catch (error) {
     bridge.close();
     return { ok: false, error: error instanceof Error ? error.message : 'SSH-Verbindung fehlgeschlagen.' };
@@ -180,6 +224,11 @@ function createWindow() {
 
 app.whenReady().then(() => {
   app.setAppUserModelId('de.hackerboy110010.mcsc.dashboard');
+  sshPasswordStore = createSshPasswordStore({
+    safeStorage,
+    platform: process.platform,
+    filePath: () => path.join(app.getPath('userData'), 'ssh-password.safe'),
+  });
   desktopUpdater = createDesktopUpdater({
     updater: autoUpdater,
     platform: process.platform,
@@ -188,6 +237,22 @@ app.whenReady().then(() => {
     onState: (state) => mainWindow?.webContents.send('mcsc:app:update:event', state),
   });
   ipcMain.handle('mcsc:connection:get', () => readConnection());
+  ipcMain.handle('mcsc:connection:password-status', async (_event, candidate) => {
+    try {
+      const identity = validatePasswordIdentity(candidate);
+      return await sshPasswordStore.status(identity);
+    } catch (error) {
+      return {
+        available: false,
+        saved: false,
+        message: error instanceof Error ? error.message : 'Das SSH-Profil ist für den Passwortspeicher ungültig.',
+      };
+    }
+  });
+  ipcMain.handle('mcsc:connection:password-forget', async () => {
+    try { return await sshPasswordStore.forget(); }
+    catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Passwort konnte nicht entfernt werden.' }; }
+  });
   ipcMain.handle('mcsc:connection:save', (_event, profile) => {
     try {
       const result = saveConnection(profile);
@@ -199,7 +264,7 @@ app.whenReady().then(() => {
       return result;
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Profil konnte nicht gespeichert werden.' }; }
   });
-  ipcMain.handle('mcsc:connection:connect', (_event, profile, credentials) => connectToServer(profile, credentials));
+  ipcMain.handle('mcsc:connection:connect', (_event, profile, credentials, options) => connectToServer(profile, credentials, options));
   ipcMain.handle('mcsc:bridge:request', async (_event, method, params = {}) => {
     if (!activeBridge) throw new Error('Es besteht keine SSH-Verbindung. Verbinde zuerst das gespeicherte Serverprofil.');
     if (!activeProfile) throw new Error('Das verbundene lokale Profil fehlt.');

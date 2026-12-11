@@ -28,7 +28,7 @@ function normalizeSshError(error, { agentError = null, keySource = 'system-agent
   const original = error instanceof Error ? error : new Error(String(error));
   if (FINAL_AUTH_FAILURE.test(original.message)) {
     if (keySource === 'password') {
-      return new Error('SSH-Passwortanmeldung fehlgeschlagen. Prüfe SSH-Benutzername und Passwort und ob der Server Passwortanmeldung erlaubt. Das Passwort wird nicht gespeichert.');
+      return new Error('SSH-Passwortanmeldung fehlgeschlagen. Prüfe SSH-Benutzername und Passwort und ob der Server Passwortanmeldung erlaubt. Passwörter werden nie im Verbindungsprofil im Klartext gespeichert.');
     }
     const agentDetail = agentError
       ? 'Der lokale SSH-Agent ist nicht erreichbar oder enthält keinen passenden Schlüssel. '

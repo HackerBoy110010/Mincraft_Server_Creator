@@ -1,4 +1,4 @@
-function validateSshCredentials(candidate, keySource) {
+function validateSshCredentials(candidate, keySource, { allowMissingPassword = false } = {}) {
   const value = candidate === undefined ? {} : candidate;
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Die SSH-Zugangsdaten sind ungültig.');
@@ -17,8 +17,8 @@ function validateSshCredentials(candidate, keySource) {
   if (password !== undefined && keyPassphrase !== undefined) {
     throw new Error('Wähle entweder SSH-Passwort oder Schlüssel-Passphrase, nicht beides.');
   }
-  if (keySource === 'password' && password === undefined) {
-    throw new Error('Gib das SSH-Anmeldepasswort ein. Es wird nicht gespeichert.');
+  if (keySource === 'password' && password === undefined && !allowMissingPassword) {
+    throw new Error('Gib das SSH-Anmeldepasswort ein oder nutze das sicher gespeicherte Passwort.');
   }
   if (keySource !== 'password' && password !== undefined) {
     throw new Error('Das SSH-Passwort darf nur mit der Passwort-Anmeldemethode gesendet werden.');

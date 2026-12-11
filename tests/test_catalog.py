@@ -10,7 +10,7 @@ import zipfile
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
-from minecraft_server_creator.catalog import CatalogError, ContentCatalog, InstallPlan
+from minecraft_server_creator.catalog import CatalogError, ContentCatalog, InstallPlan, NoCompatibleVersionError
 from minecraft_server_creator.models import ServerProfile
 
 
@@ -653,13 +653,98 @@ class ContentCatalogTests(unittest.TestCase):
             profile = _profile(Path(temp), server_type="forge")
             with patch("minecraft_server_creator.catalog._request_json", side_effect=[project, files]) as request:
                 plan = ContentCatalog(curseforge_api_key="secret").prepare_install(
-                    "curseforge", "mod", "222", profile
+                    "curseforge", "mod", "222", profile, include_beta=True, include_alpha=True
                 )
         self.assertEqual(plan.file_name, "example-latest.jar")
+        self.assertEqual(plan.release_channel, "release")
         self.assertEqual(plan.algorithm, "sha1")
         self.assertEqual(plan.checksum, "d" * 40)
         self.assertEqual(plan.required_dependencies, ("999",))
         self.assertEqual(request.call_count, 2)
+
+    def test_curseforge_beta_fallback_precedes_alpha_when_no_stable_file_exists(self):
+        project = {"data": {"id": 333, "name": "Example", "slug": "example", "classId": 6}}
+        files = {
+            "data": [
+                {
+                    "id": 3,
+                    "fileName": "example-alpha.jar",
+                    "displayName": "Alpha build",
+                    "fileDate": "2026-10-01T00:00:00Z",
+                    "releaseType": 3,
+                    "isAvailable": True,
+                    "gameVersions": ["1.21.1"],
+                    "downloadUrl": "https://edge.forgecdn.net/files/3/example-alpha.jar",
+                    "hashes": [{"algo": 1, "value": "a" * 40}],
+                },
+                {
+                    "id": 2,
+                    "fileName": "example-beta.jar",
+                    "displayName": "Beta build",
+                    "fileDate": "2026-09-01T00:00:00Z",
+                    "releaseType": 2,
+                    "isAvailable": True,
+                    "gameVersions": ["1.21.1"],
+                    "downloadUrl": "https://edge.forgecdn.net/files/2/example-beta.jar",
+                    "hashes": [{"algo": 1, "value": "b" * 40}],
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp), server_type="forge")
+            catalog = ContentCatalog(curseforge_api_key="secret")
+            with patch("minecraft_server_creator.catalog._request_json", side_effect=[project, files]):
+                with self.assertRaisesRegex(NoCompatibleVersionError, "Kanal: stabil"):
+                    catalog.prepare_install("curseforge", "mod", "333", profile)
+            with patch("minecraft_server_creator.catalog._request_json", side_effect=[project, files]):
+                fallback = catalog.prepare_install(
+                    "curseforge", "mod", "333", profile, include_beta=True, include_alpha=True
+                )
+        self.assertEqual(fallback.file_name, "example-beta.jar")
+        self.assertEqual(fallback.release_channel, "beta")
+
+    def test_curseforge_searches_past_prerelease_page_for_a_stable_release(self):
+        project = {"data": {"id": 444, "name": "Example", "slug": "example", "classId": 6}}
+        first_page = [
+            {
+                "id": index,
+                "fileName": f"example-beta-{index}.jar",
+                "fileDate": f"2026-10-{index % 28 + 1:02d}T00:00:00Z",
+                "releaseType": 2,
+                "isAvailable": True,
+                "gameVersions": ["1.21.1"],
+                "downloadUrl": f"https://edge.forgecdn.net/files/{index}/example-beta-{index}.jar",
+                "hashes": [{"algo": 1, "value": "b" * 40}],
+            }
+            for index in range(50)
+        ]
+        stable_file = {
+            "id": 500,
+            "fileName": "example-stable.jar",
+            "fileDate": "2026-01-01T00:00:00Z",
+            "releaseType": 1,
+            "isAvailable": True,
+            "gameVersions": ["1.21.1"],
+            "downloadUrl": "https://edge.forgecdn.net/files/500/example-stable.jar",
+            "hashes": [{"algo": 1, "value": "c" * 40}],
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp), server_type="forge")
+            with patch(
+                "minecraft_server_creator.catalog._request_json",
+                side_effect=[project, {"data": first_page}, {"data": [stable_file]}],
+            ) as request:
+                plan = ContentCatalog(curseforge_api_key="secret").prepare_install(
+                    "curseforge", "mod", "444", profile, include_beta=True
+                )
+        self.assertEqual(plan.file_name, "example-stable.jar")
+        self.assertEqual(plan.release_channel, "release")
+        self.assertEqual(request.call_count, 3)
+        first_params = parse_qs(urlparse(request.call_args_list[1].args[0]).query)
+        second_params = parse_qs(urlparse(request.call_args_list[2].args[0]).query)
+        self.assertEqual(first_params["index"], ["0"])
+        self.assertEqual(second_params["index"], ["50"])
+        self.assertEqual(first_params["pageSize"], ["50"])
 
     def test_datapack_rejects_unsafe_world_name_before_download(self):
         plan = InstallPlan(
@@ -783,6 +868,55 @@ class ContentCatalogTests(unittest.TestCase):
                 )
         self.assertEqual(plan.file_version, "1.0")
         self.assertEqual(plan.file_name, "example-1.jar")
+
+    def test_modrinth_stable_release_wins_over_newer_beta_and_alpha_versions(self):
+        project = {
+            "id": "stable-first",
+            "slug": "stable-first",
+            "title": "Stable First",
+            "project_type": "mod",
+        }
+
+        def version(version_id, version_type, version_number):
+            return {
+                "id": version_id,
+                "version_number": version_number,
+                "version_type": version_type,
+                "status": "listed",
+                "environment": "server_only",
+                "loaders": ["fabric"],
+                "game_versions": ["1.21.1"],
+                "files": [{
+                    "filename": f"stable-first-{version_id}.jar",
+                    "primary": True,
+                    "url": f"https://cdn.modrinth.com/data/stable-first/{version_id}.jar",
+                    "hashes": {"sha512": ("a" if version_type == "release" else "b") * 128},
+                }],
+            }
+
+        versions = [
+            version("alpha-newest", "alpha", "3.0-alpha"),
+            version("beta-newer", "beta", "2.0-beta"),
+            version("stable", "release", "1.0"),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp))
+            with patch("minecraft_server_creator.catalog._request_json", side_effect=[project, versions]):
+                plan = ContentCatalog().prepare_install(
+                    "modrinth", "mod", "stable-first", profile, include_beta=True, include_alpha=True
+                )
+        self.assertEqual(plan.release_channel, "release")
+        self.assertEqual(plan.file_version, "1.0")
+
+        versions_without_stable = [item for item in versions if item["version_type"] != "release"]
+        with tempfile.TemporaryDirectory() as temp:
+            profile = _profile(Path(temp))
+            with patch("minecraft_server_creator.catalog._request_json", side_effect=[project, versions_without_stable]):
+                fallback = ContentCatalog().prepare_install(
+                    "modrinth", "mod", "stable-first", profile, include_beta=True, include_alpha=True
+                )
+        self.assertEqual(fallback.release_channel, "beta")
+        self.assertEqual(fallback.file_version, "2.0-beta")
 
     def test_simple_voice_chat_style_beta_build_requires_explicit_opt_in(self):
         checksum = "c" * 128

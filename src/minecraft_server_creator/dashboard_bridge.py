@@ -3,13 +3,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import re
+import secrets
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, TextIO
 
 from . import __version__
-from .catalog import CatalogError, ContentCatalog
+from .catalog import CatalogError, ContentCatalog, InstallPlan, NoCompatibleVersionError
 from .config import ConfigError
 from .dashboard_files import DashboardFileError, SafeProfileFiles
 from .geyser import GeyserError
@@ -36,6 +38,7 @@ class DashboardBridge:
         self.manager = manager or ServerManager()
         self.catalog = catalog or ContentCatalog()
         self._files: dict[str, SafeProfileFiles] = {}
+        self._pending_catalog_approvals: dict[str, dict[str, Any]] = {}
         self._writer: TextIO | None = None
         self._request_id: str | int | None = None
 
@@ -43,6 +46,81 @@ class DashboardBridge:
         for file_manager in self._files.values():
             file_manager.cleanup()
         self._files.clear()
+        self._pending_catalog_approvals.clear()
+
+    @staticmethod
+    def _catalog_profile_binding(profile: Any) -> tuple[str, ...]:
+        return (
+            str(profile.slug),
+            str(Path(profile.server_dir).expanduser().resolve()),
+            str(profile.minecraft_version),
+            str(getattr(profile, "server_type", "")),
+            str(getattr(profile, "loader_family", None) or ""),
+            str(getattr(profile, "loader_version", None) or ""),
+        )
+
+    def _stage_catalog_prerelease(
+        self,
+        *,
+        operation: str,
+        profile: Any,
+        source: str,
+        kind: str,
+        project_id: str,
+        path: str | None,
+        plan: InstallPlan,
+        payload: Any,
+    ) -> str:
+        now = time.monotonic()
+        self._pending_catalog_approvals = {
+            token: item for token, item in self._pending_catalog_approvals.items()
+            if item["expires_at"] > now
+        }
+        while len(self._pending_catalog_approvals) >= 16:
+            self._pending_catalog_approvals.pop(next(iter(self._pending_catalog_approvals)))
+        token = secrets.token_urlsafe(32)
+        self._pending_catalog_approvals[token] = {
+            "operation": operation,
+            "profile": self._catalog_profile_binding(profile),
+            "source": source,
+            "kind": kind,
+            "project_id": project_id,
+            "path": path,
+            "release_channel": plan.release_channel,
+            "expires_at": now + 10 * 60,
+            "payload": payload,
+        }
+        return token
+
+    def _consume_catalog_prerelease(
+        self,
+        params: dict[str, Any],
+        *,
+        operation: str,
+        profile: Any,
+        source: str,
+        kind: str,
+        project_id: str,
+        path: str | None,
+    ) -> Any:
+        token = params.get("prerelease_token")
+        if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
+            raise DashboardBridgeError("Die ausdrückliche Prerelease-Bestätigung fehlt oder ist ungültig.")
+        item = self._pending_catalog_approvals.pop(token, None)
+        if item is None or item["expires_at"] <= time.monotonic():
+            raise DashboardBridgeError("Der Prerelease-Plan ist abgelaufen oder wurde bereits verwendet. Bitte lade die Bibliothek neu.")
+        if (
+            item["operation"] != operation
+            or item["profile"] != self._catalog_profile_binding(profile)
+            or item["source"] != source
+            or item["kind"] != kind
+            or item["project_id"] != project_id
+            or item["path"] != path
+            or item["release_channel"] != params.get("release_channel")
+            or item["release_channel"] not in {"beta", "alpha"}
+        ):
+            raise DashboardBridgeError("Die Prerelease-Bestätigung passt nicht mehr zu Profil, Datei oder ausgewählter Version.")
+        return item["payload"]
 
     @staticmethod
     def _write(writer: TextIO, payload: dict[str, Any]) -> None:
@@ -585,11 +663,68 @@ class DashboardBridge:
         if kind not in {"mod", "datapack", "plugin"} or not isinstance(project_id, str) or len(project_id) > 64:
             raise DashboardBridgeError("Die Katalogauswahl ist ungültig.")
         self._require_stopped(profile, "Katalogdateien installieren")
-        plan = self.catalog.prepare_install("modrinth", kind, project_id, profile)
+        token = params.get("prerelease_token")
+        if token is not None:
+            plan = self._consume_catalog_prerelease(
+                params,
+                operation="install",
+                profile=profile,
+                source="modrinth",
+                kind=kind,
+                project_id=project_id,
+                path=None,
+            )
+        else:
+            try:
+                plan = self.catalog.prepare_install("modrinth", kind, project_id, profile)
+            except NoCompatibleVersionError as stable_error:
+                try:
+                    fallback_plan = self.catalog.prepare_install(
+                        "modrinth", kind, project_id, profile, include_beta=True, include_alpha=True
+                    )
+                except NoCompatibleVersionError as fallback_error:
+                    raise DashboardBridgeError(str(fallback_error)) from stable_error
+                if fallback_plan.release_channel != "release":
+                    approval = self._stage_catalog_prerelease(
+                        operation="install",
+                        profile=profile,
+                        source="modrinth",
+                        kind=kind,
+                        project_id=project_id,
+                        path=None,
+                        plan=fallback_plan,
+                        payload=fallback_plan,
+                    )
+                    return {
+                        "confirmation_required": True,
+                        "prerelease_token": approval,
+                        "stable_available": False,
+                        "release_channel": fallback_plan.release_channel,
+                        "project_title": fallback_plan.project_title,
+                        "file_version": fallback_plan.file_version,
+                        "file_name": fallback_plan.file_name,
+                        "required_dependencies": list(fallback_plan.required_dependencies),
+                    }
+                plan = fallback_plan
+        if not isinstance(plan, InstallPlan):
+            raise DashboardBridgeError("Der Installationsplan ist ungültig.")
         with mod_update_lock(profile):
             self._require_stopped(profile, "Katalogdateien installieren")
-            installed = self.catalog.install(plan, profile, progress=lambda received, total: self._progress({"phase": "download", "received": received, "total": total, "file": plan.file_name}))
-        return {"path": installed.relative_to(Path(profile.server_dir).resolve()).as_posix(), "project_title": plan.project_title, "file_version": plan.file_version, "kind": kind, "required_dependencies": list(plan.required_dependencies)}
+            installed = self.catalog.install(
+                plan,
+                profile,
+                allow_beta=plan.release_channel == "beta",
+                allow_alpha=plan.release_channel == "alpha",
+                progress=lambda received, total: self._progress({"phase": "download", "received": received, "total": total, "file": plan.file_name}),
+            )
+        return {
+            "path": installed.relative_to(Path(profile.server_dir).resolve()).as_posix(),
+            "project_title": plan.project_title,
+            "file_version": plan.file_version,
+            "release_channel": plan.release_channel,
+            "kind": kind,
+            "required_dependencies": list(plan.required_dependencies),
+        }
 
     def _library_installed(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile(params)
@@ -636,14 +771,50 @@ class DashboardBridge:
 
         if kind == "mod":
             updater = SafeModUpdater(self.manager, self.catalog)
-            try:
-                prepared = updater.prepare(
-                    profile,
-                    only_path=relative_path,
-                    progress=lambda message: self._progress({"phase": message}),
+            if params.get("prerelease_token") is not None:
+                prepared = self._consume_catalog_prerelease(
+                    params,
+                    operation="update-mod",
+                    profile=profile,
+                    source=source,
+                    kind=kind,
+                    project_id=project_id,
+                    path=relative_path,
                 )
-            except (CatalogError, ModUpdateError) as exc:
-                raise DashboardBridgeError(str(exc)) from exc
+            else:
+                try:
+                    prepared = updater.prepare(
+                        profile,
+                        allow_beta=True,
+                        allow_alpha=True,
+                        only_path=relative_path,
+                        progress=lambda message: self._progress({"phase": message}),
+                    )
+                except (CatalogError, ModUpdateError) as exc:
+                    raise DashboardBridgeError(str(exc)) from exc
+                if prepared.candidates and prepared.candidates[0].plan.release_channel in {"beta", "alpha"}:
+                    candidate = prepared.candidates[0]
+                    approval = self._stage_catalog_prerelease(
+                        operation="update-mod",
+                        profile=profile,
+                        source=source,
+                        kind=kind,
+                        project_id=project_id,
+                        path=relative_path,
+                        plan=candidate.plan,
+                        payload=prepared,
+                    )
+                    return {
+                        "confirmation_required": True,
+                        "prerelease_token": approval,
+                        "stable_available": False,
+                        "release_channel": candidate.plan.release_channel,
+                        "project_title": candidate.plan.project_title,
+                        "old_version": str(candidate.record.get("file_version") or "unbekannt"),
+                        "new_version": candidate.plan.file_version,
+                        "path": candidate.new_path,
+                        "required_dependencies": list(candidate.plan.required_dependencies),
+                    }
             selected_records = [item for item in prepared.mod_records if item.get("path") == relative_path]
             if (
                 len(selected_records) != 1
@@ -683,6 +854,7 @@ class DashboardBridge:
                 "project_title": candidate.plan.project_title,
                 "old_version": str(candidate.record.get("file_version") or "unbekannt"),
                 "new_version": candidate.plan.file_version,
+                "release_channel": candidate.plan.release_channel,
                 "path": candidate.new_path,
                 "backup_path": str(report.backup_dir) if report.backup_dir else None,
                 "transaction_id": report.transaction_id,
@@ -690,6 +862,56 @@ class DashboardBridge:
                 "required_dependencies": list(candidate.plan.required_dependencies),
             }
 
+        if params.get("prerelease_token") is not None:
+            plan = self._consume_catalog_prerelease(
+                params,
+                operation="update-datapack",
+                profile=profile,
+                source=source,
+                kind=kind,
+                project_id=project_id,
+                path=relative_path,
+            )
+        else:
+            try:
+                plan = self.catalog.prepare_install(source, "datapack", project_id, profile)
+            except NoCompatibleVersionError as stable_error:
+                try:
+                    plan = self.catalog.prepare_install(
+                        source,
+                        "datapack",
+                        project_id,
+                        profile,
+                        include_beta=True,
+                        include_alpha=True,
+                    )
+                except NoCompatibleVersionError as fallback_error:
+                    raise DashboardBridgeError(str(fallback_error)) from stable_error
+            if plan.release_channel in {"beta", "alpha"}:
+                approval = self._stage_catalog_prerelease(
+                    operation="update-datapack",
+                    profile=profile,
+                    source=source,
+                    kind=kind,
+                    project_id=project_id,
+                    path=relative_path,
+                    plan=plan,
+                    payload=plan,
+                )
+                return {
+                    "confirmation_required": True,
+                    "prerelease_token": approval,
+                    "stable_available": False,
+                    "release_channel": plan.release_channel,
+                    "project_title": plan.project_title,
+                    "old_version": str(matches[0].get("file_version") or "unbekannt"),
+                    "new_version": plan.file_version,
+                    "path": relative_path,
+                    "required_dependencies": list(plan.required_dependencies),
+                }
+
+        if not isinstance(plan, InstallPlan):
+            raise DashboardBridgeError("Der Datapack-Updateplan ist ungültig.")
         try:
             with mod_update_lock(profile):
                 self._require_stopped(profile, "Katalogdateien aktualisieren")
@@ -698,6 +920,9 @@ class DashboardBridge:
                     source,
                     project_id,
                     relative_path,
+                    allow_beta=plan.release_channel == "beta",
+                    allow_alpha=plan.release_channel == "alpha",
+                    plan=plan,
                     progress=lambda received, total: self._progress({
                         "phase": "Datapack-Update herunterladen",
                         "file": relative_path.rsplit("/", 1)[-1],
@@ -707,7 +932,11 @@ class DashboardBridge:
                 )
         except (CatalogError, ManagerError, SystemdError) as exc:
             raise DashboardBridgeError(str(exc)) from exc
-        return {**result, "project_title": matches[0].get("project_title", project_id)}
+        return {
+            **result,
+            "project_title": matches[0].get("project_title", project_id),
+            "release_channel": plan.release_channel,
+        }
 
     def _files_request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile(params)

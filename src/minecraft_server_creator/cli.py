@@ -5,7 +5,7 @@ from pathlib import Path
 import shlex
 import sys
 
-from .catalog import CatalogError, ContentCatalog, InstallPlan
+from .catalog import CatalogError, ContentCatalog, InstallPlan, NoCompatibleVersionError
 from .config import AppConfig, ConfigError, ConfigStore
 from .geyser import GeyserBetaOptInRequired, GeyserError
 from .manager import ManagerError, ServerManager
@@ -352,6 +352,7 @@ def _install_catalog_project(
     *,
     assume_yes: bool = False,
     include_beta: bool = False,
+    include_alpha: bool = False,
     version_id: str | None = None,
 ) -> None:
     profile = manager.get_profile(profile_slug)
@@ -360,14 +361,41 @@ def _install_catalog_project(
     if manager.services.is_active(profile) or tcp_listener_present(profile.ports.java_tcp):
         raise ManagerError("Stoppe den Server vor der Installation von Mods, Plugins oder Datapacks.")
     destination = catalog.destination(profile, kind)
-    plan = catalog.prepare_install(
-        source,
-        kind,
-        project_id,
-        profile,
-        include_beta=include_beta,
-        version_id=version_id,
-    )
+    explicit_prerelease_opt_in = include_beta or include_alpha
+    try:
+        plan = catalog.prepare_install(
+            source,
+            kind,
+            project_id,
+            profile,
+            include_beta=include_beta,
+            include_alpha=include_alpha,
+            version_id=version_id,
+        )
+    except NoCompatibleVersionError as stable_error:
+        if explicit_prerelease_opt_in or not sys.stdin.isatty():
+            if not explicit_prerelease_opt_in and not sys.stdin.isatty():
+                raise ManagerError(
+                    f"{stable_error} Nichtinteraktive Prerelease-Installationen benötigen --allow-prerelease (oder --allow-beta/--allow-alpha) und --yes."
+                ) from stable_error
+            raise
+        try:
+            plan = catalog.prepare_install(
+                source,
+                kind,
+                project_id,
+                profile,
+                include_beta=True,
+                include_alpha=True,
+                version_id=version_id,
+            )
+        except NoCompatibleVersionError as fallback_error:
+            raise ManagerError(str(fallback_error)) from stable_error
+    if plan.release_channel in {"beta", "alpha"}:
+        if version_id is not None:
+            print(f"Warnung: Die festgelegte Versions-ID ist ein {plan.release_channel}-Release.")
+        else:
+            print("Warnung: Für diese Minecraft-Version und Loader wurde kein passender stabiler Release gefunden.")
     print(f"{plan.project_title} — {plan.file_version} ({plan.release_channel})")
     print(f"Quelle: {plan.source}; Datei: {plan.file_name}; Ziel: {destination}/")
     print(f"Projektseite: {plan.project_url}")
@@ -382,16 +410,33 @@ def _install_catalog_project(
         print("Kompatibilitätshinweis: CurseForge liefert keinen verlässlichen Server-/Client-Filter; prüfe die Herstellerangaben.")
     if kind == "datapack":
         print("Nach dem Start im Server prüfen: /datapack list available; falls nötig mit /datapack enable file/<Dateiname> aktivieren.")
+    unstable = plan.release_channel in {"beta", "alpha"}
+    if assume_yes and unstable and not explicit_prerelease_opt_in:
+        raise ManagerError("--yes allein bestätigt keine Beta-/Alpha-Version. Ergänze --allow-prerelease, --allow-beta oder --allow-alpha.")
     if not assume_yes:
         if not sys.stdin.isatty():
-            raise ManagerError("Nichtinteraktive Kataloginstallationen benötigen die ausdrückliche Option --yes.")
-        if not _yes_no("Diese Katalogdatei installieren?", default=False):
+            raise ManagerError("Nichtinteraktive Kataloginstallationen benötigen --yes; Prereleases zusätzlich --allow-prerelease, --allow-beta oder --allow-alpha.")
+        if unstable and version_id is not None:
+            prompt = f"Die festgelegte {plan.release_channel.capitalize()}-Version {plan.file_version} installieren?"
+        elif unstable:
+            prompt = (
+                f"Es gibt keinen passenden stabilen Release. Die {plan.release_channel.capitalize()}-Version "
+                f"{plan.file_version} trotzdem installieren?"
+            )
+        else:
+            prompt = "Diese Katalogdatei installieren?"
+        if not _yes_no(prompt, default=False):
             print("Installation abgebrochen.")
             return
     with mod_update_lock(profile):
         if manager.services.is_active(profile) or tcp_listener_present(profile.ports.java_tcp):
             raise ManagerError("Der Server wurde während der Installation gestartet; Datei wurde nicht verändert.")
-        installed = catalog.install(plan, profile, allow_beta=include_beta)
+        installed = catalog.install(
+            plan,
+            profile,
+            allow_beta=plan.release_channel == "beta",
+            allow_alpha=plan.release_channel == "alpha",
+        )
     print(f"Installiert: {installed}")
 
 
@@ -433,7 +478,8 @@ def _catalog_command(manager: ServerManager, args: argparse.Namespace) -> None:
             args.kind,
             args.project_id,
             assume_yes=args.yes,
-            include_beta=args.allow_beta,
+            include_beta=args.allow_beta or args.allow_prerelease,
+            include_alpha=args.allow_alpha or args.allow_prerelease,
             version_id=args.version_id,
         )
 
@@ -491,11 +537,28 @@ def _mods_command(manager: ServerManager, args: argparse.Namespace) -> None:
         return
 
     print("Prüfe katalogverwaltete Mods und verfügbare Versionen:", flush=True)
+    allow_beta = args.allow_beta or args.allow_prerelease
+    allow_alpha = args.allow_alpha or args.allow_prerelease
     prepared = updater.prepare(
         profile,
-        allow_beta=args.allow_beta,
+        allow_beta=allow_beta,
+        allow_alpha=allow_alpha,
         progress=lambda message: print(message, flush=True),
     )
+    if (
+        not allow_beta
+        and not allow_alpha
+        and sys.stdin.isatty()
+        and any("keine passende" in str(item.detail).lower() for item in prepared.skipped)
+    ):
+        fallback = updater.prepare(
+            profile,
+            allow_beta=True,
+            allow_alpha=True,
+            progress=lambda message: print(message, flush=True),
+        )
+        if any(candidate.plan.release_channel in {"beta", "alpha"} for candidate in fallback.candidates):
+            prepared = fallback
     if not prepared.candidates:
         print("Es gibt keine neuen kompatiblen Mod-Versionen.")
         for item in prepared.skipped:
@@ -506,7 +569,8 @@ def _mods_command(manager: ServerManager, args: argparse.Namespace) -> None:
     for candidate in prepared.candidates:
         print(
             f"- {candidate.plan.project_title}: "
-            f"{candidate.record.get('file_version', 'unbekannt')} → {candidate.plan.file_version}"
+            f"{candidate.record.get('file_version', 'unbekannt')} → {candidate.plan.file_version} "
+            f"({candidate.plan.release_channel})"
         )
     for item in prepared.skipped:
         print(f"- {item.title}: {item.status} — {item.detail}")
@@ -522,10 +586,16 @@ def _mods_command(manager: ServerManager, args: argparse.Namespace) -> None:
     if not args.yes:
         if not sys.stdin.isatty():
             raise ManagerError("Nichtinteraktives Mod-Update benötigt die ausdrückliche Option --yes.")
-        if not _yes_no(
-            f"{len(prepared.candidates)} Mod(s) einzeln ersetzen, nach jedem Update starten und prüfen?",
-            default=False,
-        ):
+        prerelease_count = sum(
+            candidate.plan.release_channel in {"beta", "alpha"} for candidate in prepared.candidates
+        )
+        prompt = f"{len(prepared.candidates)} Mod(s) einzeln ersetzen, nach jedem Update starten und prüfen?"
+        if prerelease_count:
+            prompt = (
+                f"{len(prepared.candidates)} Mod(s) aktualisieren, darunter {prerelease_count} Beta-/Alpha-Fallback(s) "
+                "ohne passenden stabilen Release? Nach jedem Update wird der Server gestartet und geprüft."
+            )
+        if not _yes_no(prompt, default=False):
             print("Mod-Update abgebrochen.")
             return
 
@@ -968,13 +1038,15 @@ def build_parser() -> argparse.ArgumentParser:
     catalog_search.add_argument("--source", choices=("modrinth", "curseforge"), required=True)
     catalog_search.add_argument("--kind", choices=("mod", "plugin", "datapack"), required=True)
     catalog_search.add_argument("--limit", type=int, default=10, help="Maximale Trefferzahl (1–50)")
-    catalog_install = catalog_sub.add_parser("install", help="Neueste stabile kompatible Datei oder festgelegte Modrinth-Version installieren")
+    catalog_install = catalog_sub.add_parser("install", help="Neueste stabile kompatible Datei oder nach Bestätigung eine Beta-/Alpha-Fallbackversion installieren")
     catalog_install.add_argument("server", help="Servername oder Profil-Slug")
     catalog_install.add_argument("project_id", help="Projekt-ID aus der Suche")
     catalog_install.add_argument("--source", choices=("modrinth", "curseforge"), required=True)
     catalog_install.add_argument("--kind", choices=("mod", "plugin", "datapack"), required=True)
     catalog_install.add_argument("--version-id", help="Feste Modrinth-Versions-ID statt neuester passender Version")
-    catalog_install.add_argument("--allow-beta", action="store_true", help="Beta-Version ausdrücklich zulassen (nur Modrinth)")
+    catalog_install.add_argument("--allow-beta", action="store_true", help="Beta-Fallback ausdrücklich zulassen")
+    catalog_install.add_argument("--allow-alpha", action="store_true", help="Alpha-Fallback ausdrücklich zulassen")
+    catalog_install.add_argument("--allow-prerelease", action="store_true", help="Beta- oder Alpha-Fallback ausdrücklich zulassen; mit --yes für nichtinteraktive Installationen")
     catalog_install.add_argument("--yes", action="store_true", help="Dateiinstallation ausdrücklich bestätigen")
     catalog_list = catalog_sub.add_parser("list", help="Kataloginstallationen eines Profils anzeigen")
     catalog_list.add_argument("server", help="Servername oder Profil-Slug")
@@ -986,7 +1058,9 @@ def build_parser() -> argparse.ArgumentParser:
     mods_clumps.add_argument("--yes", action="store_true", help="Installation ausdrücklich bestätigen")
     mods_update = mods_sub.add_parser("update", help="Verwaltete Mods einzeln aktualisieren und nach jedem Start prüfen")
     mods_update.add_argument("server", help="Servername oder Profil-Slug")
-    mods_update.add_argument("--allow-beta", action="store_true", help="Kompatible Beta-Versionen ausdrücklich zulassen")
+    mods_update.add_argument("--allow-beta", action="store_true", help="Kompatible Beta-Fallbacks ausdrücklich zulassen")
+    mods_update.add_argument("--allow-alpha", action="store_true", help="Kompatible Alpha-Fallbacks ausdrücklich zulassen")
+    mods_update.add_argument("--allow-prerelease", action="store_true", help="Beta- oder Alpha-Fallbacks ausdrücklich zulassen; mit --yes für nichtinteraktive Updates")
     mods_update.add_argument("--startup-timeout", type=int, default=180, help="Sekunden bis Minecraft 'Done' melden muss (30–1800)")
     mods_update.add_argument("--yes", action="store_true", help="Mod-Updates ausdrücklich bestätigen")
     mods_backup_group = mods_update.add_mutually_exclusive_group()

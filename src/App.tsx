@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Button,
+  Checkbox,
   Header,
   HeaderGlobalAction,
   HeaderGlobalBar,
@@ -92,6 +93,7 @@ type InstalledLibraryItem = {
   project_title?: string;
   file_name?: string;
   file_version?: string;
+  release_channel?: string;
   path?: string;
   required_dependencies?: string[];
 };
@@ -181,6 +183,11 @@ function getStoredThemePair(): ThemePair {
   } catch {
     return 'white-g100';
   }
+}
+
+function getStoredDarkMode(): boolean {
+  try { return window.localStorage.getItem('mcsc.dark-mode.v1') === 'true'; }
+  catch { return false; }
 }
 
 function formatBytes(value: number | null | undefined): string {
@@ -376,6 +383,8 @@ function ConnectionPage({
   const [keySource, setKeySource] = useState<KeySource>(form.keySource);
   const [passphrase, setPassphrase] = useState('');
   const [password, setPassword] = useState('');
+  const [rememberPassword, setRememberPassword] = useState(false);
+  const [passwordStorage, setPasswordStorage] = useState<{ available: boolean; saved: boolean; loading: boolean; message?: string }>({ available: false, saved: false, loading: false });
   const [needsPassphrase, setNeedsPassphrase] = useState(false);
   const [formError, setFormError] = useState('');
 
@@ -387,10 +396,51 @@ function ConnectionPage({
     setNeedsPassphrase(false);
   }, [initial]);
 
+  useEffect(() => {
+    if (keySource !== 'password' || !window.mcsc) {
+      setPasswordStorage({ available: false, saved: false, loading: false });
+      setRememberPassword(false);
+      return;
+    }
+    if (!form.host.trim() || !form.username.trim() || !Number.isInteger(form.port) || form.port < 1 || form.port > 65535) {
+      setPasswordStorage({ available: false, saved: false, loading: false, message: 'Host, Benutzername und Port eingeben, um den sicheren Speicher zu prüfen.' });
+      setRememberPassword(false);
+      return;
+    }
+    let mounted = true;
+    setPasswordStorage({ available: false, saved: false, loading: true });
+    setRememberPassword(false);
+    void window.mcsc.getRememberedPasswordStatus(form)
+      .then((status) => {
+        if (!mounted) return;
+        setPasswordStorage({ ...status, loading: false });
+        setRememberPassword(status.saved);
+      })
+      .catch((error) => {
+        if (!mounted) return;
+        setPasswordStorage({ available: false, saved: false, loading: false, message: errorText(error) });
+        setRememberPassword(false);
+      });
+    return () => { mounted = false; };
+  }, [keySource, form.host, form.username, form.port]);
+
   const update = <K extends keyof ConnectionProfile,>(key: K, value: ConnectionProfile[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
     setFormError('');
     setNotice(null);
+  };
+
+  const toggleRememberPassword = async (checked: boolean) => {
+    setRememberPassword(checked);
+    if (checked || !passwordStorage.saved || !window.mcsc) return;
+    try {
+      const result = await window.mcsc.forgetRememberedPassword();
+      if (!result.ok) throw new Error(result.error || 'Gespeichertes SSH-Passwort konnte nicht entfernt werden.');
+      setPasswordStorage((current) => ({ ...current, saved: false }));
+    } catch (error) {
+      setRememberPassword(true);
+      setNotice({ kind: 'warning', title: 'Passwort konnte nicht entfernt werden', subtitle: errorText(error) });
+    }
   };
 
   const selectKey = async () => {
@@ -441,8 +491,8 @@ function ConnectionPage({
       setFormError('Wähle zuerst eine lokale Schlüsseldatei aus. Der Schlüsselinhalt wird nicht in die App kopiert.');
       return;
     }
-    if (keySource === 'password' && password.length === 0) {
-      setFormError('Gib das SSH-Anmeldepasswort ein. Es wird nicht gespeichert.');
+    if (keySource === 'password' && password.length === 0 && !passwordStorage.saved) {
+      setFormError('Gib das SSH-Anmeldepasswort ein. Alternativ muss für diesen Host ein Passwort sicher gespeichert sein.');
       return;
     }
 
@@ -455,9 +505,11 @@ function ConnectionPage({
         return;
       }
       const credentials: SshCredentials | undefined = keySource === 'password'
-        ? { password }
+        ? password ? { password } : undefined
         : passphrase ? { keyPassphrase: passphrase } : undefined;
-      const result = await window.mcsc.connectToServer(cleaned, credentials);
+      const result = await window.mcsc.connectToServer(cleaned, credentials, {
+        rememberPassword: keySource === 'password' && rememberPassword,
+      });
       if (!result.ok) {
         const message = result.error || 'Die SSH-Verbindung konnte nicht aufgebaut werden.';
         setFormError(message);
@@ -498,13 +550,25 @@ function ConnectionPage({
             </div>
             <TextInput id="connection-user" labelText="Ubuntu-Benutzername für SSH" placeholder="z. B. erik" helperText="Wird anstelle des Users aus der SSH-Konfiguration verwendet." value={form.username} onChange={(event) => update('username', event.target.value)} autoComplete="username" required />
             <TextInput id="connection-path" labelText="Serverordner auf Ubuntu" helperText="Muss genau zum ausgewählten MCSC-Profil passen." value={form.serverPath} onChange={(event) => update('serverPath', event.target.value)} autoComplete="off" required />
-            <Select id="connection-key-source" labelText="SSH-Anmeldemethode" helperText="SSH-Passwort und Schlüssel-Passphrase werden nur im Arbeitsspeicher gehalten und nie im Verbindungsprofil gespeichert. Agent-Schlüssel mit ssh-add -l prüfen." value={keySource} onChange={(event) => { const value = event.target.value as KeySource; setKeySource(value); setPassphrase(''); setPassword(''); setNeedsPassphrase(false); update('keySource', value); }}>
+            <Select id="connection-key-source" labelText="SSH-Anmeldemethode" helperText="Passwörter bleiben außerhalb des Verbindungsprofils. Optional können sie nach erfolgreicher Anmeldung mit dem Betriebssystem-Schlüsselbund verschlüsselt auf diesem Gerät gespeichert werden. Agent-Schlüssel mit ssh-add -l prüfen." value={keySource} onChange={(event) => { const value = event.target.value as KeySource; setKeySource(value); setPassphrase(''); setPassword(''); setNeedsPassphrase(false); update('keySource', value); }}>
               <SelectItem value="system-agent" text="OpenSSH-Agent oder Schlüssel aus ~/.ssh/config / ~/.ssh/" />
               <SelectItem value="key-file" text="Lokale Schlüsseldatei auswählen" />
               <SelectItem value="password" text="SSH-Passwort verwenden" />
             </Select>
             {keySource === 'key-file' && <div className="key-picker-row"><div className="key-file-name">{form.keyPath || 'Noch keine Schlüsseldatei ausgewählt'}</div><Button kind="tertiary" type="button" onClick={selectKey}>Schlüsseldatei auswählen</Button></div>}
-            {keySource === 'password' && <TextInput id="ssh-login-password" type="password" labelText="SSH-Anmeldepasswort" helperText="Wird nur für diese Verbindung verwendet und niemals im Profil gespeichert." value={password} onChange={(event) => { setPassword(event.target.value); setFormError(''); }} autoComplete="off" required />}
+            {keySource === 'password' && <>
+              <TextInput id="ssh-login-password" type="password" labelText="SSH-Anmeldepasswort" helperText={passwordStorage.saved ? 'Feld leer lassen, um das mit dem Betriebssystem-Schlüsselbund gespeicherte Passwort zu verwenden.' : 'Wird nur für diese Verbindung verwendet; im Profil wird kein Passwort abgelegt.'} value={password} onChange={(event) => { setPassword(event.target.value); setFormError(''); }} autoComplete="off" required={!passwordStorage.saved} />
+              {window.mcsc && <Checkbox
+                id="remember-ssh-password"
+                labelText="Nach erfolgreicher Anmeldung sicher auf diesem Gerät merken"
+                checked={rememberPassword}
+                disabled={!passwordStorage.available || passwordStorage.loading}
+                onChange={(_event, { checked }) => { void toggleRememberPassword(checked); }}
+              />}
+              {passwordStorage.saved && <InlineNotification kind="info" lowContrast hideCloseButton title="SSH-Passwort sicher gespeichert" subtitle="Das verschlüsselte Passwort gehört zu diesem Host, Benutzer und Port. Lasse das Feld leer, um es zu verwenden. Deaktiviere die Checkbox, um es von diesem Gerät zu entfernen." />}
+              {passwordStorage.message && <InlineNotification kind={passwordStorage.available ? 'warning' : 'info'} lowContrast hideCloseButton title={passwordStorage.available ? 'Gespeichertes Passwort nicht verfügbar' : 'Sicheres Speichern nicht verfügbar'} subtitle={passwordStorage.message} />}
+              {passwordStorage.loading && <p className="settings-footnote">Prüfe den Betriebssystem-Schlüsselbund …</p>}
+            </>}
             {needsPassphrase && keySource !== 'password' && <TextInput id="ssh-key-passphrase" type="password" labelText="Passphrase des lokalen SSH-Schlüssels" helperText="Wird nur für diesen Anmeldeversuch im Arbeitsspeicher gehalten und nie gespeichert." value={passphrase} onChange={(event) => setPassphrase(event.target.value)} autoComplete="off" />}
             <div className="hostkey-note"><WarningAlt size={18} /><p>Beim ersten Verbinden musst du den SSH-Fingerabdruck außerhalb der App prüfen. Ein geänderter Fingerabdruck wird blockiert.</p></div>
             <div className="form-actions"><Button kind="primary" type="submit" disabled={busy}>{busy ? 'SSH-Verbindung wird aufgebaut …' : 'Profil speichern &amp; verbinden'}</Button><p>Keine Schlüssel, Passphrasen oder Zugangsdaten im Chat teilen.</p></div>
@@ -997,8 +1061,36 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
       subtitle: 'MCSC prüft die passende Datei, lädt sie herunter und kontrolliert ihre Prüfsumme. Bitte App und SSH-Verbindung geöffnet lassen.',
     });
     try {
-      const result = await bridgeCall<{ path: string; project_title: string; file_version: string; required_dependencies: string[] }>('library.install', { kind, project_id: project.project_id, confirmed: true });
-      setNotice({ kind: 'success', title: `${result.project_title} installiert`, subtitle: `${result.file_version} · ${result.path}${result.required_dependencies?.length ? ` · notwendige Abhängigkeiten: ${result.required_dependencies.join(', ')}` : ''}` });
+      const installParams: Record<string, unknown> = { kind, project_id: project.project_id, confirmed: true };
+      let result = await bridgeCall<{
+        path?: string;
+        project_title?: string;
+        file_version?: string;
+        required_dependencies?: string[];
+        confirmation_required?: boolean;
+        prerelease_token?: string;
+        release_channel?: string;
+        file_name?: string;
+      }>('library.install', installParams);
+      if (result.confirmation_required) {
+        const channel = result.release_channel === 'alpha' ? 'Alpha' : 'Beta';
+        const accepted = window.confirm(
+          `Für ${project.title} gibt es keinen passenden stabilen Release.\n\n` +
+          `MCSC hat als Fallback ${channel} ${result.file_version || 'ohne Versionsangabe'} gefunden.\n` +
+          `Datei: ${result.file_name || 'unbekannt'}\n\n` +
+          'Diese Version kann instabil sein. Nur fortfahren, wenn du genau diesen Fallback installieren möchtest.'
+        );
+        if (!accepted || !result.prerelease_token) {
+          setNotice({ kind: 'info', title: 'Installation abgebrochen', subtitle: 'Es wurde keine Datei verändert.' });
+          return;
+        }
+        result = await bridgeCall('library.install', {
+          ...installParams,
+          prerelease_token: result.prerelease_token,
+          release_channel: result.release_channel,
+        });
+      }
+      setNotice({ kind: 'success', title: `${result.project_title || project.title} installiert`, subtitle: `${result.file_version || 'Version unbekannt'}${result.release_channel && result.release_channel !== 'release' ? ` · ${result.release_channel} fallback` : ''} · ${result.path || ''}${result.required_dependencies?.length ? ` · notwendige Abhängigkeiten: ${result.required_dependencies.join(', ')}` : ''}` });
       setUpdatePhase('Installation abgeschlossen; die installierte Bibliothek wird neu eingelesen.');
       await refreshInstalled();
     } catch (error) {
@@ -1036,7 +1128,8 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
         : 'MCSC lädt die kompatible Datei, prüft sie und sichert den bisherigen Stand. Der Server bleibt gestoppt. Bitte App und SSH-Verbindung geöffnet lassen.',
     });
     try {
-      const result = await bridgeCall<{
+      const updateParams: Record<string, unknown> = { source, kind: itemKind, project_id: projectId, path, confirmed: true };
+      let result = await bridgeCall<{
         updated: boolean;
         status: string;
         project_title?: string;
@@ -1047,7 +1140,43 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
         transaction_id?: string | null;
         detail?: string | null;
         required_dependencies?: string[];
-      }>('library.update', { source, kind: itemKind, project_id: projectId, path, confirmed: true });
+        confirmation_required?: boolean;
+        prerelease_token?: string;
+        release_channel?: string;
+      }>('library.update', updateParams);
+      if (result.confirmation_required) {
+        const channel = result.release_channel === 'alpha' ? 'Alpha' : 'Beta';
+        const accepted = window.confirm(
+          `Für ${result.project_title || title} gibt es kein passendes stabiles Update.\n\n` +
+          `MCSC hat ${channel} ${result.new_version || 'ohne Versionsangabe'} als Fallback gefunden.\n` +
+          `Installiert: ${result.old_version || item.file_version || 'unbekannt'}\n` +
+          `Datei: ${result.path || path}\n\n` +
+          `${serverBehavior}\nDiese Version kann instabil sein. Nur fortfahren, wenn du genau diesen Fallback installieren möchtest.`
+        );
+        if (!accepted || !result.prerelease_token) {
+          setNotice({ kind: 'info', title: 'Update abgebrochen', subtitle: 'Es wurde keine Datei verändert.' });
+          return;
+        }
+        result = await bridgeCall<{
+          updated: boolean;
+          status: string;
+          project_title?: string;
+          old_version?: string;
+          new_version?: string;
+          path?: string;
+          backup_path?: string | null;
+          transaction_id?: string | null;
+          detail?: string | null;
+          required_dependencies?: string[];
+          confirmation_required?: boolean;
+          prerelease_token?: string;
+          release_channel?: string;
+        }>('library.update', {
+          ...updateParams,
+          prerelease_token: result.prerelease_token,
+          release_channel: result.release_channel,
+        });
+      }
       const dependencies = result.required_dependencies?.length
         ? ` · erforderliche Abhängigkeiten: ${result.required_dependencies.join(', ')}`
         : '';
@@ -1056,7 +1185,7 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
         setNotice({
           kind: 'success',
           title: `${result.project_title || title} aktualisiert`,
-          subtitle: `${result.old_version || item.file_version || 'unbekannt'} → ${result.new_version || 'neueste Version'} · ${result.path || path}${backup}${dependencies}`,
+          subtitle: `${result.old_version || item.file_version || 'unbekannt'} → ${result.new_version || 'neueste Version'}${result.release_channel && result.release_channel !== 'release' ? ` · ${result.release_channel} fallback` : ''} · ${result.path || path}${backup}${dependencies}`,
         });
       } else if (result.status === 'aktuell') {
         setNotice({ kind: 'info', title: `${result.project_title || title} ist aktuell`, subtitle: result.detail || `${result.old_version || item.file_version || 'Installierte Version'} ist bereits die neueste kompatible stabile Version.` });
@@ -1092,7 +1221,7 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
           <TextInput id="catalog-search" labelText="Suchen" placeholder="Zum Beispiel: Performance" value={query} onChange={(event) => setQuery(event.target.value)} disabled={!connected} />
           <Button kind="primary" type="submit" renderIcon={Search} disabled={!connected || Boolean(busy)}>{busy === 'search' ? 'Sucht …' : 'Suchen'}</Button>
         </form>
-        <div className="catalog-profile-summary"><Tag type="cool-gray">{snapshot?.profile.minecraft_version || 'Minecraft-Version —'}</Tag><Tag type="cool-gray">{snapshot?.profile.loader_family || snapshot?.profile.server_type || 'Loader —'}</Tag><p>Nur kompatible stabile Releases. Erforderliche Abhängigkeiten werden vor der Installation angezeigt.</p></div>
+        <div className="catalog-profile-summary"><Tag type="cool-gray">{snapshot?.profile.minecraft_version || 'Minecraft-Version —'}</Tag><Tag type="cool-gray">{snapshot?.profile.loader_family || snapshot?.profile.server_type || 'Loader —'}</Tag><p>Stabile Releases haben Vorrang. Beta/Alpha wird nur angeboten, wenn kein passender stabiler Build existiert, und erfordert eine separate Bestätigung. Erforderliche Abhängigkeiten werden vor der Installation angezeigt.</p></div>
         {projects.length ? <div className="project-list">{projects.map((project) => <article className="project-card" key={`${project.source}-${project.project_id}`}><div className="project-card-copy"><div className="project-title-row"><h3>{project.title}</h3><Tag type="cool-gray">{project.kind}</Tag></div><p>{project.summary || 'Keine Kurzbeschreibung verfügbar.'}</p><small>{project.downloads.toLocaleString()} Downloads · Projekt-ID {project.project_id}</small></div><Button kind="tertiary" disabled={Boolean(busy) || snapshot?.server.state !== 'stopped'} onClick={() => void install(project)}>{busy === `install:${project.project_id}` ? 'Installiere …' : 'Installieren'}</Button></article>)}</div> : <div className="empty-state empty-state--compact"><span className="empty-icon"><Catalog size={24} /></span><h3>{connected ? 'Modrinth-Projekte suchen' : 'Bibliothek wartet auf Serververbindung'}</h3><p>{connected ? 'Die Suche wird auf Minecraft-Version, Inhaltstyp und Loader des Profils gefiltert.' : 'Verbinde dich, damit kompatible Inhalte ausgewählt werden können.'}</p></div>}
       </Tile>
       <Tile className="section-tile page-tile">
@@ -1104,7 +1233,7 @@ function LibraryPage({ connected, snapshot, progressEvent, onRefresh }: { connec
           const updateBusy = busy === `update:${path}`;
           const sourceName = item.source === 'curseforge' ? 'CurseForge' : item.source === 'modrinth' ? 'Modrinth' : 'Katalog';
           return <li key={`${String(item.source || '')}-${String(item.project_id || item.file_name || index)}-${index}`}>
-            <span><strong>{title}</strong><small>{String(item.kind || 'Inhalt')} · {String(item.file_name || path)} · {String(item.file_version || '')}</small></span>
+            <span><strong>{title}</strong><small>{String(item.kind || 'Inhalt')} · {String(item.file_name || path)} · {String(item.file_version || '')}{item.release_channel && item.release_channel !== 'release' ? ` · ${item.release_channel} fallback` : ''}</small></span>
             <div className="installed-row-actions">
               {canUpdate && <Button kind="ghost" size="sm" disabled={!connected || snapshot?.server.state !== 'stopped' || Boolean(busy)} onClick={() => void updateInstalled(item)}>{updateBusy ? 'Aktualisiere …' : 'Aktualisieren'}</Button>}
               <Tag type="purple">{sourceName}</Tag>
@@ -1668,7 +1797,7 @@ export default function App() {
   const [busyAction, setBusyAction] = useState('');
   const [progressEvent, setProgressEvent] = useState<BridgeEvent | null>(null);
   const [selectedPair, setSelectedPair] = useState<ThemePair | null>(() => getStoredThemePair());
-  const [darkMode, setDarkMode] = useState(false);
+  const [darkMode, setDarkMode] = useState(() => getStoredDarkMode());
   const [desktopPlatform, setDesktopPlatform] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1689,6 +1818,11 @@ export default function App() {
     });
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    try { window.localStorage.setItem('mcsc.dark-mode.v1', String(darkMode)); }
+    catch { /* Browser preview/private mode may disable localStorage. */ }
+  }, [darkMode]);
 
   const currentTheme = useMemo(() => {
     if (selectedPair === 'white-g100') return darkMode ? 'g100' : 'white';
@@ -1734,7 +1868,9 @@ export default function App() {
   const onConnected = (profile: ConnectionProfile, result: BridgeConnectionResult) => {
     setConnection(profile);
     setConnected(true);
-    setConnectionIssue({ kind: 'success', title: 'SSH-Verbindung hergestellt', subtitle: `Verbunden mit MCSC-Profil ${String(result.profile?.slug || profile.mcscProfile)}.` });
+    setConnectionIssue(result.credentialWarning
+      ? { kind: 'warning', title: 'SSH-Verbindung hergestellt; Passwort nicht gemerkt', subtitle: result.credentialWarning }
+      : { kind: 'success', title: 'SSH-Verbindung hergestellt', subtitle: `Verbunden mit MCSC-Profil ${String(result.profile?.slug || profile.mcscProfile)}.` });
     setProgressEvent(null);
     setPage('overview');
   };
@@ -1786,7 +1922,6 @@ export default function App() {
 
   const choosePair = (pair: ThemePair) => {
     setSelectedPair(pair);
-    setDarkMode(false);
     try { window.localStorage.setItem('mcsc.theme-pair.v3', pair); } catch { /* Browser preview only. */ }
   };
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+from dataclasses import replace
 import json
 from pathlib import Path
 import socket
@@ -11,7 +12,7 @@ import zipfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from minecraft_server_creator.catalog import ContentCatalog, InstallPlan
+from minecraft_server_creator.catalog import ContentCatalog, InstallPlan, NoCompatibleVersionError
 from minecraft_server_creator.models import ServerProfile
 from minecraft_server_creator.mod_updates import ModUpdateError, SafeModUpdater, mod_update_lock, tcp_listener_present
 
@@ -96,14 +97,23 @@ class FakeCatalog:
         self.plans = plans
         self.contents = contents
         self.prepared: list[str] = []
+        self.prepare_options: list[tuple[bool, bool]] = []
         self.installed: list[str] = []
+        self.install_options: list[tuple[bool, bool]] = []
 
-    def prepare_install(self, source, kind, project_id, profile, *, include_beta=False, version_id=None):
+    def prepare_install(self, source, kind, project_id, profile, *, include_beta=False, include_alpha=False, version_id=None):
         self.prepared.append(project_id)
-        return self.plans[project_id]
+        self.prepare_options.append((include_beta, include_alpha))
+        plan = self.plans[project_id]
+        if plan.release_channel == "beta" and not include_beta:
+            raise NoCompatibleVersionError("Beta-Version benötigt Opt-in.")
+        if plan.release_channel == "alpha" and not include_alpha:
+            raise NoCompatibleVersionError("Alpha-Version benötigt Opt-in.")
+        return plan
 
-    def install(self, plan, profile, *, allow_beta=False, progress=None):
+    def install(self, plan, profile, *, allow_beta=False, allow_alpha=False, progress=None):
         self.installed.append(plan.project_id)
+        self.install_options.append((allow_beta, allow_alpha))
         content = self.contents[plan.project_id]
         if progress:
             progress(0, len(content))
@@ -232,6 +242,24 @@ class SafeModUpdaterTests(unittest.TestCase):
             self.assertEqual((Path(profile.server_dir) / "mods" / "alpha-2.0.jar").read_bytes(), catalog.contents["alpha"])
             self.assertEqual((Path(profile.server_dir) / "mods" / "beta-1.0.jar").read_bytes(), original["beta"])
             self.assertFalse(manager.services.active)
+
+    def test_alpha_fallback_requires_opt_in_and_is_passed_to_safe_install(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profile, manager, catalog, _original, _unmanaged_path, _unmanaged_bytes = self._fixture(Path(temp))
+            catalog.plans["alpha"] = replace(catalog.plans["alpha"], release_channel="alpha")
+            updater = SafeModUpdater(manager, catalog, readiness_check=lambda *_args: (True, "Done"))
+            stable_only = updater.prepare(profile, only_path="mods/alpha-1.0.jar")
+            self.assertFalse(stable_only.candidates)
+            self.assertIn("Alpha-Version", stable_only.skipped[0].detail)
+            prepared = updater.prepare(
+                profile,
+                allow_alpha=True,
+                only_path="mods/alpha-1.0.jar",
+            )
+            self.assertEqual(catalog.prepare_options[-1], (False, True))
+            self.assertEqual(prepared.candidates[0].plan.release_channel, "alpha")
+            updater.apply(profile, prepared, require_stopped=True)
+            self.assertEqual(catalog.install_options, [(False, True)])
 
     def test_selected_mod_update_refuses_a_server_that_started_after_preparation(self):
         with tempfile.TemporaryDirectory() as temp:

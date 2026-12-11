@@ -2,8 +2,14 @@ from __future__ import annotations
 
 import io
 import json
+from contextlib import nullcontext
+from pathlib import Path
+import tempfile
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import ANY, Mock, patch
+
+from minecraft_server_creator.catalog import InstallPlan, NoCompatibleVersionError
 
 from minecraft_server_creator.dashboard_bridge import DashboardBridge, DashboardBridgeError, PROTOCOL_VERSION
 
@@ -50,6 +56,167 @@ class DashboardBridgeTests(unittest.TestCase):
                         "project_id": "example",
                         "path": "plugins/example.jar",
                     },
+                )
+
+    def test_library_install_stages_prerelease_until_bound_confirmation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_dir = Path(temp) / "server"
+            server_dir.mkdir()
+            profile = SimpleNamespace(
+                slug="demo",
+                server_dir=str(server_dir),
+                minecraft_version="1.21.1",
+            )
+            plan = InstallPlan(
+                "modrinth", "mod", "project-1", "example", "Example", "https://modrinth.com/mod/example",
+                "example.jar", "2.0-beta", "https://cdn.modrinth.com/data/example/example.jar",
+                "a" * 128, "sha512", (), "1.21.1", "beta",
+            )
+            catalog = Mock()
+            catalog.prepare_install.side_effect = [NoCompatibleVersionError("no stable"), plan]
+            installed_path = server_dir / "mods" / "example.jar"
+            catalog.install.return_value = installed_path
+            bridge = DashboardBridge(manager=object(), catalog=catalog)
+            request = {"confirmed": True, "kind": "mod", "project_id": "project-1"}
+
+            with patch.object(bridge, "_profile", return_value=profile), patch.object(bridge, "_require_stopped"), patch(
+                "minecraft_server_creator.dashboard_bridge.mod_update_lock", return_value=nullcontext()
+            ):
+                preview = bridge.handle("library.install", request)
+                self.assertTrue(preview["confirmation_required"])
+                self.assertEqual(preview["release_channel"], "beta")
+                catalog.install.assert_not_called()
+
+                result = bridge.handle("library.install", {
+                    **request,
+                    "prerelease_token": preview["prerelease_token"],
+                    "release_channel": "beta",
+                })
+                self.assertEqual(result["release_channel"], "beta")
+                self.assertEqual(result["path"], "mods/example.jar")
+                catalog.install.assert_called_once_with(
+                    plan,
+                    profile,
+                    allow_beta=True,
+                    allow_alpha=False,
+                    progress=ANY,
+                )
+                with self.assertRaisesRegex(DashboardBridgeError, "abgelaufen oder wurde bereits verwendet"):
+                    bridge.handle("library.install", {
+                        **request,
+                        "prerelease_token": preview["prerelease_token"],
+                        "release_channel": "beta",
+                    })
+
+    def test_mod_update_does_not_apply_beta_plan_before_confirmation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_dir = Path(temp) / "server"
+            server_dir.mkdir()
+            profile = SimpleNamespace(
+                slug="demo",
+                server_dir=str(server_dir),
+                minecraft_version="1.21.1",
+            )
+            record = {
+                "source": "modrinth", "kind": "mod", "project_id": "mod-1",
+                "path": "mods/example-old.jar", "file_version": "1.0",
+            }
+            plan = InstallPlan(
+                "modrinth", "mod", "mod-1", "example", "Example Mod", "https://modrinth.com/mod/example",
+                "example-new.jar", "2.0-beta", "https://cdn.modrinth.com/data/example/example.jar",
+                "c" * 128, "sha512", (), "1.21.1", "beta",
+            )
+            candidate = SimpleNamespace(plan=plan, record=record, new_path="mods/example-new.jar")
+            prepared = SimpleNamespace(mod_records=[record], candidates=[candidate], skipped=[])
+            report = SimpleNamespace(
+                outcomes=[SimpleNamespace(status="aktualisiert", detail=None)],
+                backup_dir="backups/txn", transaction_id="txn", fatal_error=None,
+            )
+            updater = SimpleNamespace(prepare=Mock(return_value=prepared), apply=Mock(return_value=report))
+            catalog = Mock()
+            catalog.installed.return_value = [record]
+            bridge = DashboardBridge(manager=object(), catalog=catalog)
+            request = {
+                "confirmed": True, "source": "modrinth", "kind": "mod", "project_id": "mod-1",
+                "path": "mods/example-old.jar",
+            }
+            with patch.object(bridge, "_profile", return_value=profile), patch.object(bridge, "_require_stopped"), patch(
+                "minecraft_server_creator.dashboard_bridge.SafeModUpdater", return_value=updater
+            ), patch("minecraft_server_creator.dashboard_bridge.mod_update_lock", return_value=nullcontext()):
+                preview = bridge.handle("library.update", request)
+                self.assertTrue(preview["confirmation_required"])
+                self.assertEqual(preview["release_channel"], "beta")
+                updater.apply.assert_not_called()
+
+                result = bridge.handle("library.update", {
+                    **request,
+                    "prerelease_token": preview["prerelease_token"],
+                    "release_channel": "beta",
+                })
+                self.assertTrue(result["updated"])
+                self.assertEqual(result["release_channel"], "beta")
+                updater.apply.assert_called_once_with(
+                    profile,
+                    prepared,
+                    require_stopped=True,
+                    progress=ANY,
+                )
+
+    def test_datapack_update_requires_explicit_prerelease_confirmation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_dir = Path(temp) / "server"
+            server_dir.mkdir()
+            profile = SimpleNamespace(
+                slug="demo",
+                server_dir=str(server_dir),
+                minecraft_version="1.21.1",
+            )
+            plan = InstallPlan(
+                "modrinth", "datapack", "pack-1", "example-pack", "Example Pack",
+                "https://modrinth.com/datapack/example-pack", "pack.zip", "3.0-alpha",
+                "https://cdn.modrinth.com/data/example/pack.zip", "b" * 128, "sha512", (), "1.21.1", "alpha",
+            )
+            catalog = Mock()
+            catalog.installed.return_value = [{
+                "source": "modrinth", "kind": "datapack", "project_id": "pack-1",
+                "path": "world/datapacks/pack.zip", "file_version": "2.0",
+                "project_title": "Example Pack",
+            }]
+            catalog.prepare_install.side_effect = [NoCompatibleVersionError("no stable"), plan]
+            catalog.update_datapack.return_value = {
+                "updated": True, "status": "aktualisiert", "old_version": "2.0",
+                "new_version": "3.0-alpha", "path": "world/datapacks/pack.zip",
+                "backup_path": "backups/original.zip", "required_dependencies": [],
+            }
+            bridge = DashboardBridge(manager=object(), catalog=catalog)
+            request = {
+                "confirmed": True, "source": "modrinth", "kind": "datapack", "project_id": "pack-1",
+                "path": "world/datapacks/pack.zip",
+            }
+            with patch.object(bridge, "_profile", return_value=profile), patch.object(bridge, "_require_stopped"), patch(
+                "minecraft_server_creator.dashboard_bridge.mod_update_lock", return_value=nullcontext()
+            ):
+                preview = bridge.handle("library.update", request)
+                self.assertTrue(preview["confirmation_required"])
+                self.assertEqual(preview["release_channel"], "alpha")
+                catalog.update_datapack.assert_not_called()
+
+                result = bridge.handle("library.update", {
+                    **request,
+                    "prerelease_token": preview["prerelease_token"],
+                    "release_channel": "alpha",
+                })
+                self.assertTrue(result["updated"])
+                self.assertEqual(result["release_channel"], "alpha")
+                catalog.update_datapack.assert_called_once_with(
+                    profile,
+                    "modrinth",
+                    "pack-1",
+                    "world/datapacks/pack.zip",
+                    allow_beta=False,
+                    allow_alpha=True,
+                    plan=plan,
+                    progress=ANY,
                 )
 
     def test_json_line_protocol_handles_multiple_requests_and_bad_json(self):

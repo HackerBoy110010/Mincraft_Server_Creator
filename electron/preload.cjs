@@ -4,8 +4,10 @@ contextBridge.exposeInMainWorld('mcsc', Object.freeze({
   isDesktop: true,
   platform: process.platform,
   getConnection: () => ipcRenderer.invoke('mcsc:connection:get'),
+  getRememberedPasswordStatus: (profile) => ipcRenderer.invoke('mcsc:connection:password-status', profile),
+  forgetRememberedPassword: () => ipcRenderer.invoke('mcsc:connection:password-forget'),
   saveConnection: (profile) => ipcRenderer.invoke('mcsc:connection:save', profile),
-  connectToServer: (profile, credentials) => ipcRenderer.invoke('mcsc:connection:connect', profile, credentials),
+  connectToServer: (profile, credentials, options) => ipcRenderer.invoke('mcsc:connection:connect', profile, credentials, options),
   request: (method, params) => ipcRenderer.invoke('mcsc:bridge:request', method, params),
   disconnect: () => ipcRenderer.invoke('mcsc:connection:disconnect'),
   onBridgeEvent: (listener) => {

@@ -26,8 +26,15 @@ export interface BridgeEvent {
 export interface BridgeConnectionResult {
   ok: boolean;
   error?: string;
+  credentialWarning?: string;
   hello?: Record<string, unknown>;
   profile?: Record<string, unknown>;
+}
+
+export interface RememberedPasswordStatus {
+  available: boolean;
+  saved: boolean;
+  message?: string;
 }
 
 export interface DesktopUpdateState {
@@ -53,8 +60,10 @@ export interface DesktopBridge {
   readonly isDesktop: true;
   readonly platform: string;
   getConnection(): Promise<ConnectionProfile | null>;
+  getRememberedPasswordStatus(profile: ConnectionProfile): Promise<RememberedPasswordStatus>;
+  forgetRememberedPassword(): Promise<{ ok: boolean; error?: string }>;
   saveConnection(profile: ConnectionProfile): Promise<{ ok: boolean; error?: string }>;
-  connectToServer(profile: ConnectionProfile, credentials?: SshCredentials): Promise<BridgeConnectionResult>;
+  connectToServer(profile: ConnectionProfile, credentials?: SshCredentials, options?: { rememberPassword?: boolean }): Promise<BridgeConnectionResult>;
   request<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T>;
   disconnect(): Promise<{ ok: boolean }>;
   onBridgeEvent(listener: (event: BridgeEvent) => void): () => void;

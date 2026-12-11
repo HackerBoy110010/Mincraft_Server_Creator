@@ -436,14 +436,18 @@ class ModrinthCatalog:
         versions = _request_json(versions_url, "api.modrinth.com")
         if not isinstance(versions, list):
             raise CatalogError("Modrinth lieferte eine ungültige Versionsliste.")
-        accepted_channels = {"release"}
+        accepted_channels = ["release"]
         if include_beta:
-            accepted_channels.add("beta")
+            accepted_channels.append("beta")
         if include_alpha:
-            accepted_channels.add("alpha")
-        for version in versions:
-            if not isinstance(version, dict) or version.get("version_type") not in accepted_channels:
-                continue
+            accepted_channels.append("alpha")
+        ordered_versions = [
+            version
+            for channel in accepted_channels
+            for version in versions
+            if isinstance(version, dict) and version.get("version_type") == channel
+        ]
+        for version in ordered_versions:
             if version_id is not None and version.get("id") != version_id:
                 continue
             if version.get("status") not in {None, "listed"}:
@@ -634,7 +638,15 @@ class CurseForgeCatalog:
             )
         return projects
 
-    def prepare_install(self, project_id: str, kind: str, profile: ServerProfile) -> InstallPlan:
+    def prepare_install(
+        self,
+        project_id: str,
+        kind: str,
+        profile: ServerProfile,
+        *,
+        include_beta: bool = False,
+        include_alpha: bool = False,
+    ) -> InstallPlan:
         if not re.fullmatch(r"[0-9]{1,20}", project_id):
             raise CatalogError("CurseForge-Projekt-IDs müssen numerisch sein.")
         loader_id = self._loader_id(profile, kind)
@@ -649,34 +661,79 @@ class CurseForgeCatalog:
             raise CatalogError(f"Das angegebene CurseForge-Projekt ist kein {kind}.")
         if datapack_scope is not None and not self._matches_datapack_category(project, *datapack_scope):
             raise CatalogError(f"Das angegebene CurseForge-Projekt gehört nicht zur Data Packs-Kategorie.")
-        params: dict[str, Any] = {"gameVersion": profile.minecraft_version, "pageSize": 50, "index": 0}
-        if loader_id is not None:
-            params["modLoaderType"] = loader_id
-        files_url = _query_url(f"{CURSEFORGE_API}/mods/{mod_id}/files", "", params)
-        file_result = _request_json(files_url, "api.curseforge.com", api_key=self.api_key)
-        files = file_result.get("data") if isinstance(file_result, dict) else None
-        if not isinstance(files, list):
-            raise CatalogError("CurseForge lieferte eine ungültige Dateiliste.")
         extension = ".zip" if kind == "datapack" else ".jar"
-        stable_files = sorted(
-            (
-                item for item in files
-                if isinstance(item, dict)
-                and item.get("releaseType") == 1
+        page_size = 50
+        files: list[dict[str, Any]] = []
+        offset = 0
+        scan_complete = False
+
+        def compatible_file(item: Any, release_type: int) -> bool:
+            return (
+                isinstance(item, dict)
+                and item.get("releaseType") == release_type
                 and item.get("isAvailable", True)
                 and isinstance(item.get("gameVersions"), list)
                 and profile.minecraft_version in item["gameVersions"]
                 and str(item.get("fileName", "")).lower().endswith(extension)
-            ),
-            key=lambda item: str(item.get("fileDate") or ""),
-            reverse=True,
-        )
-        if not stable_files:
-            raise CatalogError(
-                f"Für CurseForge-Projekt {project_id} wurde keine stabile {extension.upper()}-Datei für Minecraft "
-                f"{profile.minecraft_version} gefunden."
             )
-        selected = stable_files[0]
+
+        # CurseForge pages file history. Continue past pages containing only
+        # prereleases so an older compatible stable build still wins.
+        for _page in range(100):
+            params: dict[str, Any] = {
+                "gameVersion": profile.minecraft_version,
+                "pageSize": page_size,
+                "index": offset,
+            }
+            if loader_id is not None:
+                params["modLoaderType"] = loader_id
+            files_url = _query_url(f"{CURSEFORGE_API}/mods/{mod_id}/files", "", params)
+            file_result = _request_json(files_url, "api.curseforge.com", api_key=self.api_key)
+            page_files = file_result.get("data") if isinstance(file_result, dict) else None
+            if not isinstance(page_files, list):
+                raise CatalogError("CurseForge lieferte eine ungültige Dateiliste.")
+            files.extend(item for item in page_files if isinstance(item, dict))
+            if any(compatible_file(item, 1) for item in page_files) or len(page_files) < page_size:
+                scan_complete = True
+                break
+            offset += len(page_files)
+        if not scan_complete:
+            raise CatalogError("CurseForge-Dateiliste ist zu umfangreich, um einen stabilen Release sicher auszuschließen; es wurde keine Prerelease ausgewählt.")
+        accepted_release_types = [(1, "release")]
+        if include_beta:
+            accepted_release_types.append((2, "beta"))
+        if include_alpha:
+            accepted_release_types.append((3, "alpha"))
+        selected = None
+        selected_channel = "release"
+        for release_type, channel in accepted_release_types:
+            matching_files = sorted(
+                (
+                    item for item in files
+                    if isinstance(item, dict)
+                    and item.get("releaseType") == release_type
+                    and item.get("isAvailable", True)
+                    and isinstance(item.get("gameVersions"), list)
+                    and profile.minecraft_version in item["gameVersions"]
+                    and str(item.get("fileName", "")).lower().endswith(extension)
+                ),
+                key=lambda item: str(item.get("fileDate") or ""),
+                reverse=True,
+            )
+            if matching_files:
+                selected = matching_files[0]
+                selected_channel = channel
+                break
+        if selected is None:
+            channels = ["stabil"]
+            if include_beta:
+                channels.append("Beta")
+            if include_alpha:
+                channels.append("Alpha")
+            raise NoCompatibleVersionError(
+                f"Für CurseForge-Projekt {project_id} wurde keine passende {extension.upper()}-Datei "
+                f"(Kanal: {' oder '.join(channels)}) für Minecraft {profile.minecraft_version} gefunden."
+            )
         filename = _safe_filename(selected.get("fileName"), extension=extension)
         download_url = selected.get("downloadUrl")
         if not download_url:
@@ -720,6 +777,7 @@ class CurseForgeCatalog:
             algorithm,
             dependencies,
             profile.minecraft_version,
+            selected_channel,
         )
 
 
@@ -761,8 +819,8 @@ class ContentCatalog:
         version_id: str | None = None,
     ) -> InstallPlan:
         provider = self._provider(source)
-        if (include_beta or include_alpha or version_id is not None) and source != "modrinth":
-            raise CatalogError("Prerelease-Opt-ins und feste Versions-IDs werden derzeit nur für Modrinth unterstützt.")
+        if version_id is not None and source != "modrinth":
+            raise CatalogError("Feste Versions-IDs werden derzeit nur für Modrinth unterstützt.")
         if source == "modrinth":
             return provider.prepare_install(
                 project_id.strip(),
@@ -772,7 +830,13 @@ class ContentCatalog:
                 include_alpha=include_alpha,
                 version_id=version_id,
             )
-        return provider.prepare_install(project_id.strip(), kind, profile)
+        return provider.prepare_install(
+            project_id.strip(),
+            kind,
+            profile,
+            include_beta=include_beta,
+            include_alpha=include_alpha,
+        )
 
     @staticmethod
     def destination(profile: ServerProfile, kind: str) -> str:
@@ -905,9 +969,12 @@ class ContentCatalog:
         project_id: str,
         relative_path: str,
         *,
+        allow_beta: bool = False,
+        allow_alpha: bool = False,
+        plan: InstallPlan | None = None,
         progress: Callable[[int, int | None], None] | None = None,
     ) -> dict[str, Any]:
-        """Safely replace one MCSC-managed datapack archive with its latest stable release."""
+        """Safely replace one MCSC-managed datapack with a stable-first selected release."""
         if source not in {"modrinth", "curseforge"}:
             raise CatalogError("Die Katalogquelle des Datapacks ist ungültig.")
         if not isinstance(project_id, str) or not project_id or len(project_id) > 64:
@@ -975,13 +1042,27 @@ class ContentCatalog:
         old_sha256 = _hash_file(target, "sha256")
         old_version = str(record.get("file_version") or "unbekannt")
 
-        plan = self.prepare_install(source, "datapack", project_id, profile)
+        if plan is None:
+            plan = self.prepare_install(
+                source,
+                "datapack",
+                project_id,
+                profile,
+                include_beta=allow_beta,
+                include_alpha=allow_alpha,
+            )
+        if not isinstance(plan, InstallPlan):
+            raise CatalogError("Der Datapack-Updateplan ist ungültig.")
         if plan.source != source or plan.kind != "datapack" or plan.project_id != project_id:
             raise CatalogError("Der Katalog lieferte für dieses Datapack eine unerwartete Projektidentität.")
         if plan.minecraft_version != profile.minecraft_version:
             raise CatalogError("Das Datapack-Update passt nicht mehr zur Minecraft-Version dieses Profils.")
-        if plan.release_channel != "release":
-            raise CatalogError("Datapack-Updates aus Beta- oder Alpha-Versionen benötigen ein ausdrückliches Opt-in.")
+        if plan.release_channel == "beta" and not allow_beta:
+            raise CatalogError("Beta-Datapack-Updates benötigen ein ausdrückliches Opt-in.")
+        if plan.release_channel == "alpha" and not allow_alpha:
+            raise CatalogError("Alpha-Datapack-Updates benötigen ein ausdrückliches Opt-in.")
+        if plan.release_channel not in {"release", "beta", "alpha"}:
+            raise CatalogError("Der Datapack-Updateplan enthält einen unbekannten Veröffentlichungskanal.")
         _safe_filename(plan.file_name, extension=".zip")
         if source == "modrinth":
             new_hashes: Any = {plan.algorithm: plan.checksum}

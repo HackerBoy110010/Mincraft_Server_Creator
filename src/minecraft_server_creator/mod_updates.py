@@ -402,6 +402,7 @@ class SafeModUpdater:
         profile: ServerProfile,
         *,
         allow_beta: bool = False,
+        allow_alpha: bool = False,
         only_path: str | None = None,
         progress: Callable[[str], None] | None = None,
     ) -> PreparedModUpdates:
@@ -485,6 +486,7 @@ class SafeModUpdater:
                     project_id,
                     profile,
                     include_beta=allow_beta,
+                    include_alpha=allow_alpha,
                 )
             except NoCompatibleVersionError as exc:
                 skipped.append(ModUpdateOutcome(title, old_version, old_version, "übersprungen", str(exc)))
@@ -697,7 +699,10 @@ class SafeModUpdater:
         old_path.unlink()
         ContentCatalog._write_manifest(manifest_path, manifest)
         try:
-            install_options: dict[str, Any] = {"allow_beta": candidate.plan.release_channel == "beta"}
+            install_options: dict[str, Any] = {
+                "allow_beta": candidate.plan.release_channel == "beta",
+                "allow_alpha": candidate.plan.release_channel == "alpha",
+            }
             if download_progress is not None:
                 install_options["progress"] = download_progress
             installed_path = self.catalog.install(candidate.plan, profile, **install_options)

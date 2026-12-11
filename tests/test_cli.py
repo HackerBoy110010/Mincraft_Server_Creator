@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from minecraft_server_creator.cli import _mods_command, _performance_command, _world_regenerate_command, build_parser, main
+from minecraft_server_creator.catalog import InstallPlan, NoCompatibleVersionError
+from minecraft_server_creator.cli import _install_catalog_project, _mods_command, _performance_command, _world_regenerate_command, build_parser, main
 from minecraft_server_creator.manager import ManagerError
 
 
@@ -30,11 +31,13 @@ class CliParserTests(unittest.TestCase):
         catalog_install = parser.parse_args(
             [
                 "catalog", "install", "home", "project-id", "--source", "modrinth", "--kind", "mod",
-                "--version-id", "version-id", "--allow-beta",
+                "--version-id", "version-id", "--allow-beta", "--allow-prerelease",
             ]
         )
         self.assertEqual(catalog_install.version_id, "version-id")
         self.assertTrue(catalog_install.allow_beta)
+        self.assertTrue(catalog_install.allow_prerelease)
+        self.assertFalse(catalog_install.allow_alpha)
         forced_pack = parser.parse_args(
             [
                 "resource-pack", "set", "home", "--url", "https://cdn.modrinth.com/pack.zip",
@@ -68,11 +71,13 @@ class CliParserTests(unittest.TestCase):
         self.assertIsNone(random_world.seed)
         self.assertFalse(random_world.backup)
 
-        mods_update = parser.parse_args(["mods", "update", "home", "--backup", "--yes", "--allow-beta"])
+        mods_update = parser.parse_args(["mods", "update", "home", "--backup", "--yes", "--allow-beta", "--allow-alpha"])
         self.assertEqual(mods_update.mods_action, "update")
         self.assertTrue(mods_update.backup)
         self.assertTrue(mods_update.yes)
         self.assertTrue(mods_update.allow_beta)
+        self.assertTrue(mods_update.allow_alpha)
+        self.assertFalse(mods_update.allow_prerelease)
         self.assertEqual(mods_update.startup_timeout, 180)
         mods_rollback = parser.parse_args(["mods", "rollback", "home", "txn-123", "--yes"])
         self.assertEqual(mods_rollback.transaction_id, "txn-123")
@@ -80,6 +85,60 @@ class CliParserTests(unittest.TestCase):
         self.assertEqual(mods_clumps.mods_action, "install-clumps")
         mods_backups = parser.parse_args(["mods", "backups", "home"])
         self.assertEqual(mods_backups.mods_action, "backups")
+
+    def test_interactive_catalog_install_offers_prerelease_only_after_no_stable_match(self):
+        profile = SimpleNamespace(
+            slug="home",
+            server_dir="/tmp/mcsc-catalog-test",
+            minecraft_version="1.21.1",
+            ports=SimpleNamespace(java_tcp=25565),
+        )
+        manager = SimpleNamespace(
+            get_profile=lambda _selector: profile,
+            services=SimpleNamespace(supported=lambda: True, is_active=lambda _profile: False),
+        )
+        plan = InstallPlan(
+            "modrinth", "mod", "project-1", "example", "Example", "https://modrinth.com/mod/example",
+            "example.jar", "2.0-alpha", "https://cdn.modrinth.com/data/example/example.jar",
+            "a" * 128, "sha512", (), "1.21.1", "alpha",
+        )
+        catalog = Mock()
+        catalog.destination.return_value = "mods"
+        catalog.prepare_install.side_effect = [NoCompatibleVersionError("no stable"), plan]
+        catalog.install.return_value = Path("/tmp/mcsc-catalog-test/mods/example.jar")
+
+        with patch("minecraft_server_creator.cli.sys.stdin", SimpleNamespace(isatty=lambda: True)), patch(
+            "minecraft_server_creator.cli._yes_no", return_value=True
+        ) as confirm, patch("minecraft_server_creator.cli.mod_update_lock", return_value=nullcontext()), patch(
+            "minecraft_server_creator.cli.tcp_listener_present", return_value=False
+        ):
+            _install_catalog_project(manager, catalog, "home", "modrinth", "mod", "project-1")
+
+        self.assertEqual(catalog.prepare_install.call_count, 2)
+        self.assertEqual(catalog.prepare_install.call_args_list[0].kwargs["include_beta"], False)
+        self.assertEqual(catalog.prepare_install.call_args_list[1].kwargs["include_beta"], True)
+        self.assertEqual(catalog.prepare_install.call_args_list[1].kwargs["include_alpha"], True)
+        self.assertIn("Alpha-Version", confirm.call_args.args[0])
+        catalog.install.assert_called_once_with(plan, profile, allow_beta=False, allow_alpha=True)
+
+    def test_noninteractive_catalog_install_needs_explicit_prerelease_opt_in(self):
+        profile = SimpleNamespace(
+            slug="home", server_dir="/tmp/mcsc-catalog-test", minecraft_version="1.21.1",
+            ports=SimpleNamespace(java_tcp=25565),
+        )
+        manager = SimpleNamespace(
+            get_profile=lambda _selector: profile,
+            services=SimpleNamespace(supported=lambda: True, is_active=lambda _profile: False),
+        )
+        catalog = Mock()
+        catalog.destination.return_value = "mods"
+        catalog.prepare_install.side_effect = NoCompatibleVersionError("no stable")
+        with patch("minecraft_server_creator.cli.sys.stdin", SimpleNamespace(isatty=lambda: False)), patch(
+            "minecraft_server_creator.cli.tcp_listener_present", return_value=False
+        ):
+            with self.assertRaisesRegex(ManagerError, "--allow-prerelease"):
+                _install_catalog_project(manager, catalog, "home", "modrinth", "mod", "project-1", assume_yes=True)
+        catalog.install.assert_not_called()
 
     def test_world_regeneration_requires_explicit_noninteractive_backup_and_confirmation(self):
         class FakeManager:
@@ -156,7 +215,7 @@ class CliParserTests(unittest.TestCase):
         profile = SimpleNamespace(slug="home", name="Home", minecraft_version="1.21.1")
         manager = SimpleNamespace(get_profile=lambda _selector: profile)
         candidate = SimpleNamespace(
-            plan=SimpleNamespace(project_title="Example", file_version="2.0"),
+            plan=SimpleNamespace(project_title="Example", file_version="2.0", release_channel="release"),
             record={"file_version": "1.0"},
         )
         prepared = SimpleNamespace(candidates=(candidate,), skipped=())
