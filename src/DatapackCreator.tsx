@@ -228,6 +228,14 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
     catch { return ''; }
   }, [selectedRecipe?.resultId]);
   const isBeeOutput = outputId === 'minecraft:beehive' || outputId === 'minecraft:bee_nest';
+  const hasBeeInput = (selectedRecipe?.ingredients || []).some((ingredient) => {
+    try {
+      const identifier = normalizeResourceIdentifier(ingredient, { allowTag: true });
+      return identifier === 'minecraft:beehive' || identifier === 'minecraft:bee_nest';
+    } catch {
+      return false;
+    }
+  });
   const outputEntry = findMinecraftCatalogEntry(outputId);
 
   const updateSelectedRecipe = (update: Partial<RecipeDraftWithKey>) => {
@@ -461,7 +469,7 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
                 </button>
                 <small>Minecraft-Item aus der Bildauswahl oder eigene Mod-ID.</small>
               </div>
-              <TextInput id="datapack-result-count" labelText="Ergebnis-Anzahl" type="number" min={1} max={64} value={String(selectedRecipe.resultCount)} onChange={(event) => updateSelectedRecipe({ resultCount: Number(event.target.value) })} />
+              <TextInput id="datapack-result-count" labelText="Menge im Ergebnis" helperText="Wie viele Items gibt das Rezept aus? (1–64)" type="number" min={1} max={64} step={1} value={String(selectedRecipe.resultCount)} onChange={(event) => updateSelectedRecipe({ resultCount: Number(event.target.value) })} />
             </div>
 
             <div className="datapack-presets" aria-label="Schnellvorlagen">
@@ -505,7 +513,11 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
                     );
                   })}
                 </div>
-                <p className="datapack-grid-help">Zum Beispiel <code>minecraft:honeycomb</code>, <code>minecraft:birch_planks</code> oder ein Tag wie <code>#minecraft:planks</code>. Ohne Namespace wird <code>minecraft:</code> ergänzt.</p>
+                <p className="datapack-grid-help">Wähle ein einzelnes Item oder eine Gruppe wie <code>#minecraft:planks</code>, wenn mehrere Varianten passen sollen. Bei IDs ohne Namespace ergänzt MCSC automatisch <code>minecraft:</code>.</p>
+                {hasBeeInput && <div className="datapack-input-data-note" role="note">
+                  <strong>Hinweis zur Bienenstock-Zutat</strong>
+                  <span>Ein normales Minecraft-Datapack kann bei Zutaten nur Item-ID oder Gruppe (Tag) prüfen. Ein leerer Bienenstock und einer mit Bienen oder Honig zählen deshalb als dasselbe Item. Für solche Bedingungen am Eingang brauchst du ein Server-Plugin oder einen Mod. Wenn das Ergebnis ein Bienenstock oder Bienennest ist, lassen sich Bienen und Honig im Abschnitt darunter einstellen.</span>
+                </div>}
               </div>
               <div className="crafting-arrow" aria-hidden="true">→</div>
               <div className="crafting-result-preview">

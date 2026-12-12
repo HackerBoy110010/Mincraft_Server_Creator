@@ -51,6 +51,10 @@ function normalizedSearch(value: string): string {
   return value.trim().toLocaleLowerCase();
 }
 
+function formatCount(value: number, language: MinecraftPickerLanguage): string {
+  return value.toLocaleString(language === 'de' ? 'de-DE' : 'en-US');
+}
+
 function entryMatches(record: PickerRecord, query: string): boolean {
   if (!query) return true;
   return normalizedSearch(record.name).includes(query)
@@ -143,7 +147,12 @@ export function MinecraftItemPickerModal({
   const selectedRecord = findMinecraftCatalogEntry(selectedValue);
   const selectedAvailable = Boolean(selectedRecord && isMinecraftCatalogEntryAvailable(selectedRecord, targetVersion));
   const finalValue = manual.value || (selectedAvailable ? selectedValue : '');
-  const categoryLabel = category === 'blocks' ? 'Blöcke' : category === 'items' ? 'Items' : 'Tags';
+  const categoryLabel = category === 'blocks' ? 'Blöcke' : category === 'items' ? 'Gegenstände' : 'Gruppen';
+  const categoryHelp = category === 'blocks'
+    ? 'Hier stehen Blöcke, die man als Item im Inventar haben kann – zum Beispiel Stein, Bretter oder einen Bienenstock. Luft, Feuer, Wasser und manche Blockzustände haben kein eigenes Item und können deshalb nicht als Crafting-Zutat gewählt werden.'
+    : category === 'items'
+      ? 'Gegenstände sind zum Beispiel Werkzeuge, Essen und Materialien, die nicht als Block platziert werden.'
+      : 'Eine Gruppe (Minecraft-Tag) steht für mehrere passende Items. #minecraft:planks lässt zum Beispiel alle Holzbretter zu.';
 
   const submit = () => {
     if (!finalValue) return;
@@ -163,7 +172,7 @@ export function MinecraftItemPickerModal({
       open={open}
       size="lg"
       hasScrollingContent
-      modalLabel={`Minecraft Java ${targetVersion} · ${availableBlocks.length.toLocaleString('de-DE')} Blöcke`}
+      modalLabel={`Minecraft Java ${targetVersion} · ${formatCount(availableBlocks.length, language)} Block-Items`}
       modalHeading={mode === 'result' ? 'Ergebnis auswählen' : 'Zutat auswählen'}
       primaryButtonText={mode === 'result' ? 'Ergebnis übernehmen' : 'Zutat übernehmen'}
       primaryButtonDisabled={!finalValue}
@@ -176,11 +185,11 @@ export function MinecraftItemPickerModal({
     >
       <div className="minecraft-picker-content">
         <p className="minecraft-picker-intro">
-          Suche mit deutschem oder englischem Namen oder Minecraft-ID. Die Auswahl wird nach Minecraft {targetVersion} gefiltert; eigene Mod-IDs kannst du unten eingeben. Der Katalogstand ist {MINECRAFT_PICKER_CATALOG.sourceVersion}.
+          {mode === 'ingredient' ? 'Wähle ein Item für ein Feld im Crafting-Raster.' : 'Wähle das Item, das dein Rezept herstellt.'} Suche nach deutschem oder englischem Namen oder nach einer Minecraft-ID. Die Liste ist auf Minecraft {targetVersion} gefiltert; neuere Items werden ausgeblendet.
         </p>
 
         <div className="minecraft-picker-language-row">
-          <span>Itemnamen</span>
+          <span>Namen anzeigen in</span>
           <div className="minecraft-picker-language-switch" role="group" aria-label="Sprache der Itemnamen">
             <button type="button" aria-pressed={language === 'de'} className={language === 'de' ? 'minecraft-picker-language-option minecraft-picker-language-option--active' : 'minecraft-picker-language-option'} onClick={() => onLanguageChange('de')}>Deutsch</button>
             <button type="button" aria-pressed={language === 'en'} className={language === 'en' ? 'minecraft-picker-language-option minecraft-picker-language-option--active' : 'minecraft-picker-language-option'} onClick={() => onLanguageChange('en')}>English</button>
@@ -189,8 +198,8 @@ export function MinecraftItemPickerModal({
 
         <TextInput
           id="minecraft-item-picker-search"
-          labelText="Minecraft-Blöcke, Items oder Tags durchsuchen"
-          placeholder="z. B. Birkenholzbretter, Bienenwabe, minecraft:stone …"
+          labelText="Minecraft-Namen, IDs oder Gruppen suchen"
+          placeholder="z. B. Eichenholzbretter, Oak Planks oder minecraft:oak_planks"
           value={query}
           onChange={(event) => { setQuery(event.target.value); setVisibleLimit(120); }}
           autoComplete="off"
@@ -198,18 +207,22 @@ export function MinecraftItemPickerModal({
 
         <div className="minecraft-picker-tabs" role="tablist" aria-label="Minecraft-Inhaltstyp">
           <button type="button" role="tab" aria-selected={category === 'blocks'} className={category === 'blocks' ? 'minecraft-picker-tab minecraft-picker-tab--active' : 'minecraft-picker-tab'} onClick={() => chooseCategory('blocks')}>
-            Blöcke <span>{availableBlocks.length.toLocaleString('de-DE')}</span>
+            Blöcke <span>{formatCount(availableBlocks.length, language)}</span>
           </button>
           <button type="button" role="tab" aria-selected={category === 'items'} className={category === 'items' ? 'minecraft-picker-tab minecraft-picker-tab--active' : 'minecraft-picker-tab'} onClick={() => chooseCategory('items')}>
-            Items <span>{availableRegularItems.length.toLocaleString('de-DE')}</span>
+            Gegenstände <span>{formatCount(availableRegularItems.length, language)}</span>
           </button>
           {mode === 'ingredient' && <button type="button" role="tab" aria-selected={category === 'tags'} className={category === 'tags' ? 'minecraft-picker-tab minecraft-picker-tab--active' : 'minecraft-picker-tab'} onClick={() => chooseCategory('tags')}>
-            Item-Tags <span>{availableTags.length.toLocaleString('de-DE')}</span>
+            Gruppen <span>{formatCount(availableTags.length, language)}</span>
           </button>}
         </div>
 
+        <div className="minecraft-picker-category-help" aria-live="polite">
+          {categoryHelp}
+        </div>
+
         <div className="minecraft-picker-results-heading" aria-live="polite">
-          <strong>{filteredRecords.length.toLocaleString('de-DE')} {categoryLabel.toLocaleLowerCase('de-DE')} gefunden</strong>
+          <strong>{formatCount(filteredRecords.length, language)} {categoryLabel.toLocaleLowerCase(language === 'de' ? 'de-DE' : 'en-US')} gefunden</strong>
           {selectedValue && selectedAvailable && <span>Ausgewählt: {getMinecraftCatalogEntryName(findMinecraftCatalogEntry(selectedValue), language) || selectedValue}</span>}
         </div>
 
@@ -231,7 +244,7 @@ export function MinecraftItemPickerModal({
                   <code>{record.id}</code>
                 </span>
                 <span className={`minecraft-picker-type${isItem(record) ? ` minecraft-picker-type--${record.type}` : ' minecraft-picker-type--tag'}`}>
-                  {isItem(record) ? (record.type === 'block' ? 'Block' : 'Item') : 'Tag'}
+                  {isItem(record) ? (record.type === 'block' ? 'Block' : 'Gegenstand') : 'Gruppe'}
                 </span>
               </button>
             );
@@ -242,15 +255,17 @@ export function MinecraftItemPickerModal({
         </div>}
 
         {filteredRecords.length > visibleRecords.length && <div className="minecraft-picker-more">
-          <span>Zeige {visibleRecords.length.toLocaleString('de-DE')} von {filteredRecords.length.toLocaleString('de-DE')} Treffern.</span>
-          <Button kind="tertiary" size="sm" onClick={() => setVisibleLimit((limit) => limit + 120)}>Weitere anzeigen</Button>
+          <span>{formatCount(visibleRecords.length, language)} von {formatCount(filteredRecords.length, language)} Treffern angezeigt. Die restlichen Items sind nicht verschwunden – lade sie nach oder suche gezielt.</span>
+          <Button kind="tertiary" size="sm" onClick={() => setVisibleLimit((limit) => limit + 120)}>
+            Weitere {formatCount(Math.min(120, filteredRecords.length - visibleRecords.length), language)} anzeigen
+          </Button>
         </div>}
 
         <div className="minecraft-picker-custom">
           <TextInput
             id="minecraft-item-picker-custom"
-            labelText={mode === 'result' ? 'Eigene Ergebnis-ID' : 'Eigene Item-ID oder Item-Tag'}
-            helperText={mode === 'result' ? 'z. B. minecraft:beehive oder modid:custom_block' : 'z. B. minecraft:birch_planks, #minecraft:planks oder modid:custom_item'}
+            labelText={mode === 'result' ? 'Item-ID manuell eingeben' : 'Item-ID oder Gruppe manuell eingeben'}
+            helperText={mode === 'result' ? 'Für ein Mod-Item: modname:itemname. Vanilla-Items kannst du oben suchen.' : 'Für ein Mod-Item: modname:itemname. Eine Gruppe beginnt mit #, z. B. #minecraft:planks.'}
             value={manualValue}
             invalid={Boolean(manual.error)}
             invalidText={manual.error || undefined}
@@ -261,7 +276,7 @@ export function MinecraftItemPickerModal({
         </div>
 
         <p className="minecraft-picker-source-note">
-          Enthalten sind {MINECRAFT_PICKER_CATALOG.counts.blockItems.toLocaleString('de-DE')} Vanilla-Block-Items und {MINECRAFT_PICKER_CATALOG.counts.itemsOnly.toLocaleString('de-DE')} weitere Items aus Minecraft Java {MINECRAFT_PICKER_CATALOG.sourceVersion}. Blöcke ohne eigenes Inventar-Item können nicht als Crafting-Zutat eingesetzt werden. Der Verfügbarkeitsfilter beruht auf {MINECRAFT_PICKER_CATALOG.availabilitySnapshots.length} versionsbezogenen Registry-Ständen von {MINECRAFT_PICKER_CATALOG.availabilitySnapshots[0]} bis {MINECRAFT_PICKER_CATALOG.availabilitySnapshots.at(-1)}; Versionen ohne eigenen Snapshot können abweichen.
+          Vanilla-Datenstand: Minecraft Java {MINECRAFT_PICKER_CATALOG.sourceVersion}. Der Katalog enthält {formatCount(MINECRAFT_PICKER_CATALOG.counts.blockItems, language)} Block-Items und {formatCount(MINECRAFT_PICKER_CATALOG.counts.itemsOnly, language)} weitere Items; {formatCount(MINECRAFT_PICKER_CATALOG.counts.blocksWithoutItem, language)} Blocktypen oder Zustände ohne Inventar-Item können nicht als Zutat verwendet werden. Die Liste passt sich Minecraft {targetVersion} an; bei Zwischenversionen kann die Verfügbarkeit einzelner Items abweichen.
         </p>
       </div>
     </Modal>

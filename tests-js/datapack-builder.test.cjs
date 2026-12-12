@@ -85,6 +85,21 @@ test('Minecraft 26.3 gets current pack metadata and a full beehive recipe', asyn
   assert.deepEqual(JSON.parse(packed.get('data/bee_recipes/recipe/full_beehive.json')), recipe);
 });
 
+test('chosen output quantity is exported and limited to Minecraft stack sizes', async () => {
+  const { buildRecipeDocument } = await builderPromise;
+  const recipe = beeRecipe({
+    resultId: 'minecraft:stone',
+    resultCount: 8,
+    honeyLevel: 0,
+    beeCount: 0,
+  });
+
+  assert.deepEqual(buildRecipeDocument(recipe, '1.20.4').document.result, { item: 'minecraft:stone', count: 8 });
+  assert.deepEqual(buildRecipeDocument(recipe, '26.3').document.result, { id: 'minecraft:stone', count: 8 });
+  assert.throws(() => buildRecipeDocument({ ...recipe, resultCount: 0 }, '26.3'), /zwischen 1 und 64/);
+  assert.throws(() => buildRecipeDocument({ ...recipe, resultCount: 65 }, '26.3'), /zwischen 1 und 64/);
+});
+
 test('recipe JSON adapts ingredient and result formats to older Java versions', async () => {
   const { buildDatapackFiles, buildRecipeDocument } = await builderPromise;
   const old = buildDatapackFiles({

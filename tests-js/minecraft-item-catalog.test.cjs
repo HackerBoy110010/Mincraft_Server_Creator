@@ -12,12 +12,29 @@ test('Minecraft item picker catalog contains unique, icon-backed vanilla items w
   assert.equal(counts.blockItems + counts.itemsOnly, items.length);
   assert.equal(counts.blockItems, 1128);
   assert.equal(counts.itemsOnly, 529);
+  assert.equal(counts.blocksWithoutItem, 157);
   assert.equal(MINECRAFT_PICKER_CATALOG.availabilitySnapshots.length, 28);
   assert.equal(MINECRAFT_ITEM_BY_ID.has('minecraft:air'), false);
   assert.equal(new Set(items.map((item) => item.id)).size, items.length);
   assert.ok(items.every((item) => item.id.startsWith('minecraft:')));
   assert.ok(items.every((item) => item.name.length > 0 && item.nameEn.length > 0));
   assert.ok(items.every((item) => item.sprite >= 0 && item.sprite < atlas.spriteCount));
+});
+
+test('model-rendered block icons distinguish different shapes that reuse the same texture', async () => {
+  const { findMinecraftCatalogEntry } = await catalogPromise;
+  const planks = findMinecraftCatalogEntry('minecraft:oak_planks');
+  const pressurePlate = findMinecraftCatalogEntry('minecraft:oak_pressure_plate');
+  const slab = findMinecraftCatalogEntry('minecraft:oak_slab');
+  const stairs = findMinecraftCatalogEntry('minecraft:oak_stairs');
+  const button = findMinecraftCatalogEntry('minecraft:oak_button');
+
+  assert.equal(planks.type, 'block');
+  assert.equal(pressurePlate.type, 'block');
+  assert.equal(slab.type, 'block');
+  assert.equal(stairs.type, 'block');
+  assert.equal(button.type, 'block');
+  assert.equal(new Set([planks.sprite, pressurePlate.sprite, slab.sprite, stairs.sprite, button.sprite]).size, 5);
 });
 
 test('blocks, ordinary items, and common item tags have German and English names', async () => {

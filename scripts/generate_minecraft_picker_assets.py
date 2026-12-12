@@ -18,6 +18,11 @@ try:
 except ImportError as exc:  # pragma: no cover - utility script, not runtime code
     raise SystemExit("Install Pillow first: python -m pip install Pillow") from exc
 
+if __package__ in {None, ""}:  # Support both `python scripts/...` and package imports in tests.
+    from minecraft_picker_icons import render_block_model
+else:
+    from .minecraft_picker_icons import render_block_model
+
 CELL_SIZE = 16
 ATLAS_COLUMNS = 32
 
@@ -137,43 +142,72 @@ def find_special_model(node: Any) -> dict[str, Any] | None:
     return None
 
 
-def model_textures(asset_root: Path, model_id: str, seen: set[str] | None = None) -> dict[str, str]:
+def resolve_model(asset_root: Path, model_id: str, seen: set[str] | None = None) -> dict[str, Any] | None:
+    """Resolve a vanilla model's parent chain, geometry, textures, and display data."""
     seen = set() if seen is None else seen
-    normalized_model = model_id.split(":", 1)[-1]
-    if model_id.startswith("minecraft:"):
+    namespace, separator, normalized_model = model_id.partition(":")
+    if not separator:
+        normalized_model = namespace
         namespace = "minecraft"
-    elif ":" in model_id:
-        return {}
-    else:
-        namespace = "minecraft"
+    if namespace != "minecraft":
+        return None
     marker = f"{namespace}:{normalized_model}"
     if marker in seen:
-        return {}
+        return None
     seen.add(marker)
 
     model_path = asset_root / "models" / f"{normalized_model}.json"
     if not model_path.is_file():
-        return {}
+        return None
     try:
         model = json.loads(model_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {}
+        return None
 
-    textures: dict[str, Any] = {}
+    parent_model: dict[str, Any] = {}
     parent = model.get("parent")
     if isinstance(parent, str):
-        textures.update(model_textures(asset_root, parent, seen))
+        parent_model = resolve_model(asset_root, parent, seen) or {}
+
+    resolved = dict(parent_model)
+    resolved.update(model)
+    textures = dict(parent_model.get("textures", {}))
     if isinstance(model.get("textures"), dict):
         textures.update(model["textures"])
+    resolved["textures"] = textures
+    if "elements" not in model and "elements" in parent_model:
+        resolved["elements"] = parent_model["elements"]
+    display = dict(parent_model.get("display", {}))
+    if isinstance(model.get("display"), dict):
+        display.update(model["display"])
+    resolved["display"] = display
+    return resolved
 
+
+def resolve_texture_reference(textures: dict[str, Any], reference: Any) -> str | None:
+    seen: set[str] = set()
+    value = reference
+    while True:
+        if isinstance(value, dict):
+            value = value.get("sprite")
+        if not isinstance(value, str) or not value.startswith("#"):
+            return value if isinstance(value, str) else None
+        key = value[1:]
+        if key in seen or key not in textures:
+            return None
+        seen.add(key)
+        value = textures[key]
+
+
+def model_textures(asset_root: Path, model_id: str) -> dict[str, str]:
+    model = resolve_model(asset_root, model_id)
+    if not model:
+        return {}
     resolved: dict[str, str] = {}
-    for key, value in textures.items():
-        dereference_seen: set[str] = set()
-        while isinstance(value, str) and value.startswith("#") and value[1:] in textures and value[1:] not in dereference_seen:
-            dereference_seen.add(value[1:])
-            value = textures[value[1:]]
-        if texture_file(asset_root, value):
-            resolved[key] = str(value)
+    for key, value in model.get("textures", {}).items():
+        texture = resolve_texture_reference(model["textures"], value)
+        if texture_file(asset_root, texture):
+            resolved[key] = texture
     return resolved
 
 
@@ -274,6 +308,12 @@ def item_texture_path(asset_root: Path, item_id: str) -> tuple[str, Path | Image
 
     references = model_references(item_model)
     for model_id in references:
+        if model_id.startswith(("minecraft:block/", "block/")):
+            resolved_model = resolve_model(asset_root, model_id)
+            rendered = render_block_model(asset_root, item_id, resolved_model) if resolved_model else None
+            if rendered:
+                return (f"generated/model/{item_id}", rendered)
+
         textures = model_textures(asset_root, model_id)
         priority = ("layer0", "all", "texture", "front", "side", "top", "end", "particle", "bottom", "cross", "stem", "0", "1")
         candidates = [textures[key] for key in priority if key in textures]
@@ -406,6 +446,7 @@ def build(args: argparse.Namespace) -> None:
             "items": len(items),
             "blockItems": sum(1 for item in items if item["type"] == "block"),
             "itemsOnly": sum(1 for item in items if item["type"] == "item"),
+            "blocksWithoutItem": len(block_ids - known_items - {"air"}),
             "tags": len(tags),
         },
         "atlas": {

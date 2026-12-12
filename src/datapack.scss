@@ -45,6 +45,8 @@
 .crafting-cell-clear:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: 2px; }
 .crafting-grid--shapeless .crafting-cell { border-style: dashed; }
 .datapack-grid-help { margin: 11px 0 0; color: var(--cds-text-secondary); font-size: 10px; line-height: 1.5; }
+.datapack-input-data-note { display: grid; gap: 4px; margin-top: 9px; padding: 10px 12px; border-left: 3px solid var(--cds-support-warning); background: var(--cds-layer-02); color: var(--cds-text-secondary); font-size: 10px; line-height: 1.55; }
+.datapack-input-data-note strong { color: var(--cds-text-primary); font-size: 10px; }
 .datapack-grid-help code, .datapack-install-note code { padding: 1px 3px; background: var(--cds-layer-02); color: var(--cds-text-primary); font-family: 'IBM Plex Mono', Consolas, monospace; font-size: .95em; }
 .crafting-arrow { color: var(--cds-icon-secondary); font-size: 24px; text-align: center; }
 .crafting-result-preview { display: flex; min-width: 0; min-height: 210px; flex-direction: column; align-items: center; justify-content: center; gap: 7px; padding: 12px 8px; border: 1px solid var(--cds-border-subtle-01); background: var(--cds-layer-02); text-align: center; }
@@ -99,6 +101,7 @@
 
 .minecraft-picker-content { display: grid; gap: 14px; min-width: 0; }
 .minecraft-picker-intro, .minecraft-picker-source-note { margin: 0; color: var(--cds-text-secondary); font-size: 11px; line-height: 1.5; }
+.minecraft-picker-category-help { padding: 10px 12px; border-left: 3px solid var(--cds-support-info); background: var(--cds-layer-02); color: var(--cds-text-secondary); font-size: 11px; line-height: 1.55; }
 .minecraft-picker-language-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--cds-text-secondary); font-size: 11px; }
 .minecraft-picker-language-switch { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--cds-border-subtle-01); background: var(--cds-layer-02); }
 .minecraft-picker-language-option { min-height: 30px; padding: 0 11px; border: 0; background: transparent; color: var(--cds-text-secondary); font-size: 10px; cursor: pointer; }
@@ -110,7 +113,7 @@
 .minecraft-picker-tab span { color: var(--cds-text-helper); font-family: 'IBM Plex Mono', Consolas, monospace; font-size: 9px; }
 .minecraft-picker-tab:hover { color: var(--cds-text-primary); }
 .minecraft-picker-tab--active { border-bottom-color: var(--cds-interactive); color: var(--cds-text-primary); }
-.minecraft-picker-results-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; color: var(--cds-text-secondary); font-size: 10px; }
+.minecraft-picker-results-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; color: var(--cds-text-secondary); font-size: 11px; }
 .minecraft-picker-results-heading strong { color: var(--cds-text-primary); font-weight: 600; }
 .minecraft-picker-grid { display: grid; max-height: min(420px, 48vh); grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; overflow: auto; padding: 2px; }
 .minecraft-picker-option { display: grid; min-width: 0; min-height: 60px; grid-template-columns: 42px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px; border: 1px solid var(--cds-border-subtle-01); background: var(--cds-layer-01); color: var(--cds-text-primary); text-align: left; cursor: pointer; }
@@ -118,9 +121,9 @@
 .minecraft-picker-option--selected { border-color: var(--cds-interactive); box-shadow: inset 3px 0 0 var(--cds-interactive); background: var(--cds-layer-selected-01); }
 .minecraft-picker-option-copy { display: grid; min-width: 0; gap: 4px; }
 .minecraft-picker-option-copy strong, .minecraft-picker-option-copy code { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.minecraft-picker-option-copy strong { font-size: 10px; font-weight: 600; }
-.minecraft-picker-option-copy code { color: var(--cds-text-secondary); font-family: 'IBM Plex Mono', Consolas, monospace; font-size: 8px; }
-.minecraft-picker-type { padding: 3px 4px; color: var(--cds-text-secondary); font-size: 8px; text-transform: uppercase; }
+.minecraft-picker-option-copy strong { font-size: 11px; font-weight: 600; }
+.minecraft-picker-option-copy code { color: var(--cds-text-secondary); font-family: 'IBM Plex Mono', Consolas, monospace; font-size: 9px; }
+.minecraft-picker-type { padding: 3px 4px; color: var(--cds-text-secondary); font-size: 9px; text-transform: uppercase; }
 .minecraft-picker-type--block { color: var(--cds-support-success); }
 .minecraft-picker-type--item { color: var(--cds-support-info); }
 .minecraft-picker-type--tag { color: var(--cds-support-warning); }
@@ -130,7 +133,7 @@
 .minecraft-picker-custom { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; padding-top: 12px; border-top: 1px solid var(--cds-border-subtle-01); }
 .minecraft-picker-custom .cds--text-input__field-wrapper { width: 100%; }
 .minecraft-picker-custom .cds--btn { min-height: 38px; }
-.minecraft-picker-source-note { padding: 9px 11px; border-left: 2px solid var(--cds-interactive); background: var(--cds-layer-02); font-size: 9px; }
+.minecraft-picker-source-note { padding: 9px 11px; border-left: 2px solid var(--cds-interactive); background: var(--cds-layer-02); font-size: 10px; }
 
 @media (max-width: 1100px) {
   .datapack-workspace { grid-template-columns: 1fr; }

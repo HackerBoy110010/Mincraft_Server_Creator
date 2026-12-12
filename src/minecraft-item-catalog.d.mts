@@ -22,7 +22,7 @@ export interface MinecraftPickerCatalog {
   sourceVersion: string;
   source: Record<string, string>;
   availabilitySnapshots: string[];
-  counts: { items: number; blockItems: number; itemsOnly: number; tags: number };
+  counts: { items: number; blockItems: number; itemsOnly: number; blocksWithoutItem: number; tags: number };
   atlas: { columns: number; rows: number; cellSize: number; spriteCount: number; file: string };
   items: MinecraftPickerItem[];
   tags: MinecraftPickerTag[];
