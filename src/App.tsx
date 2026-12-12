@@ -25,6 +25,7 @@ import {
   CheckmarkFilled,
   FolderOpen,
   Home,
+  MagicWand,
   Moon,
   PlayFilled,
   Restart,
@@ -39,8 +40,9 @@ import {
 } from '@carbon/icons-react';
 import { sha256 } from '@noble/hashes/sha2.js';
 import type { BridgeConnectionResult, BridgeEvent, ConnectionProfile, DesktopUpdateState, KeySource, McscUpdateInfo, SshCredentials } from './types';
+import { DatapackCreator } from './DatapackCreator';
 
-type Page = 'overview' | 'players' | 'files' | 'library' | 'settings' | 'connection' | 'appearance';
+type Page = 'overview' | 'players' | 'files' | 'library' | 'datapacks' | 'settings' | 'connection' | 'appearance';
 type ThemePair = 'white-g100' | 'g10-g90';
 type Notice = { kind: 'info' | 'success' | 'warning' | 'error'; title: string; subtitle?: string };
 
@@ -153,6 +155,7 @@ const navItems: Array<{ id: Page; label: string; icon: typeof Home }> = [
   { id: 'players', label: 'Spieler & Rechte', icon: UserMultiple },
   { id: 'files', label: 'Dateien', icon: FolderOpen },
   { id: 'library', label: 'Bibliothek', icon: Catalog },
+  { id: 'datapacks', label: 'Datapack-Creator', icon: MagicWand },
   { id: 'settings', label: 'Serveroptionen', icon: Settings },
 ];
 
@@ -1781,6 +1784,7 @@ function PageContent({
   if (page === 'players') return <PlayersPage connected={connected} snapshot={snapshot} />;
   if (page === 'files') return <FilesPage connection={connection} connected={connected} snapshot={snapshot} />;
   if (page === 'library') return <LibraryPage connected={connected} snapshot={snapshot} progressEvent={progressEvent} onRefresh={onRefresh} />;
+  if (page === 'datapacks') return <DatapackCreator connected={connected} snapshot={snapshot} />;
   if (page === 'settings') return <SettingsPage connected={connected} snapshot={snapshot} onRefresh={onRefresh} progressEvent={progressEvent} />;
   return <Overview connection={connection} connected={connected} snapshot={snapshot} logs={logs} refreshing={refreshing} busyAction={busyAction} notice={notice} onConnect={onConnect} onDisconnect={onDisconnect} onRefresh={onRefresh} onServerAction={onServerAction} onBackup={onBackup} backupBusy={busyAction === 'server.backup'} progressEvent={progressEvent} onPage={onPage} />;
 }
