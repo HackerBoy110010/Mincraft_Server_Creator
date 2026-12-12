@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { Button, InlineNotification, Select, SelectItem, Tag, TextInput, Tile } from '@carbon/react';
 import { Add, Download, Save } from '@carbon/icons-react';
+import { MinecraftItemIcon, MinecraftItemPickerModal } from './MinecraftItemPicker';
+import { findMinecraftCatalogEntry, getMinecraftCatalogEntryName, validateMinecraftCatalogRecipes } from './minecraft-item-catalog.mjs';
+import type { MinecraftPickerLanguage } from './minecraft-item-catalog.mjs';
 import type { DatapackFile, RecipeDraft } from './datapack-builder.mjs';
 import {
   buildDatapackFiles,
@@ -12,6 +15,8 @@ import {
   recipeSchemaForVersion,
   validatePackName,
 } from './datapack-builder.mjs';
+
+type ItemPickerTarget = { mode: 'ingredient'; ingredientIndex: number } | { mode: 'result' };
 
 type ServerSnapshot = {
   profile: { minecraft_version: string };
@@ -162,6 +167,11 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
   const [selectedRecipeKey, setSelectedRecipeKey] = useState('recipe-1');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState<'download' | 'install' | ''>('');
+  const [itemPicker, setItemPicker] = useState<ItemPickerTarget | null>(null);
+  const [pickerLanguage, setPickerLanguage] = useState<MinecraftPickerLanguage>(() => {
+    try { return window.localStorage.getItem('mcsc-minecraft-picker-language') === 'en' ? 'en' : 'de'; }
+    catch { return 'de'; }
+  });
   const [progress, setProgress] = useState(0);
   const [previewOpen, setPreviewOpen] = useState(true);
   const sequence = useRef(1);
@@ -186,6 +196,7 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
 
   const buildState = useMemo((): { files: DatapackFile[] | null; error: string | null } => {
     try {
+      validateMinecraftCatalogRecipes(recipes, targetVersion);
       return {
         files: buildDatapackFiles({ namespace, description, format: packFormat, version: targetVersion, recipes }),
         error: null,
@@ -198,6 +209,7 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
   const recipePreview = useMemo((): { path: string | null; json: string | null; error: string | null } => {
     if (!selectedRecipe) return { path: null, json: null, error: 'Füge ein Rezept hinzu.' };
     try {
+      validateMinecraftCatalogRecipes([selectedRecipe], targetVersion);
       const namespaceValue = namespace.trim().toLowerCase();
       const built = buildRecipeDocument(selectedRecipe, targetVersion);
       const recipeFolder = schema?.recipeDirectory || 'recipe';
@@ -216,6 +228,7 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
     catch { return ''; }
   }, [selectedRecipe?.resultId]);
   const isBeeOutput = outputId === 'minecraft:beehive' || outputId === 'minecraft:bee_nest';
+  const outputEntry = findMinecraftCatalogEntry(outputId);
 
   const updateSelectedRecipe = (update: Partial<RecipeDraftWithKey>) => {
     if (!selectedRecipe) return;
@@ -229,6 +242,12 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
     const ingredients = [...selectedRecipe.ingredients];
     ingredients[index] = value;
     updateSelectedRecipe({ ingredients });
+  };
+
+  const updatePickerLanguage = (language: MinecraftPickerLanguage) => {
+    setPickerLanguage(language);
+    try { window.localStorage.setItem('mcsc-minecraft-picker-language', language); }
+    catch { /* Keep the language switch working when storage is unavailable. */ }
   };
 
   const addRecipe = () => {
@@ -431,7 +450,17 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
                 <SelectItem value="shaped" text="Geformt · Reihenfolge zählt" />
                 <SelectItem value="shapeless" text="Formlos · Reihenfolge egal" />
               </Select>
-              <TextInput id="datapack-result-id" labelText="Ergebnis-Item-ID" helperText="Ohne Namespace wird minecraft: ergänzt." value={selectedRecipe.resultId} onChange={(event) => updateSelectedRecipe({ resultId: event.target.value })} autoComplete="off" />
+              <div className="datapack-result-field">
+                <span id="datapack-result-label">Ergebnis-Item</span>
+                <button type="button" className="datapack-result-select" aria-labelledby="datapack-result-label" onClick={() => setItemPicker({ mode: 'result' })} disabled={Boolean(busy)}>
+                  <MinecraftItemIcon value={outputId || selectedRecipe.resultId} size="medium" />
+                  <span className="datapack-result-select-copy">
+                    <strong>{getMinecraftCatalogEntryName(outputEntry, pickerLanguage) || (outputId ? outputId : 'Item auswählen')}</strong>
+                    <small>{outputId || 'Minecraft-ID oder eigene Mod-ID'}</small>
+                  </span>
+                </button>
+                <small>Minecraft-Item aus der Bildauswahl oder eigene Mod-ID.</small>
+              </div>
               <TextInput id="datapack-result-count" labelText="Ergebnis-Anzahl" type="number" min={1} max={64} value={String(selectedRecipe.resultCount)} onChange={(event) => updateSelectedRecipe({ resultCount: Number(event.target.value) })} />
             </div>
 
@@ -446,27 +475,44 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
               <div className="crafting-grid-wrap">
                 <div className="crafting-grid-heading"><div><h3>Crafting-Raster</h3><p>{selectedRecipe.type === 'shaped' ? 'Leere Außenfelder werden automatisch abgeschnitten.' : 'Die Reihenfolge der Zutaten ist beim Crafting egal.'}</p></div><Tag type="cool-gray">3 × 3</Tag></div>
                 <div className={`crafting-grid${selectedRecipe.type === 'shapeless' ? ' crafting-grid--shapeless' : ''}`}>
-                  {Array.from({ length: GRID_SIZE }, (_, index) => (
-                    <TextInput
-                      key={`${selectedRecipe.key}-${index}`}
-                      id={`datapack-ingredient-${index}`}
-                      labelText={`Zutat, Feld ${index + 1}`}
-                      hideLabel
-                      placeholder="leer / Item-ID / #Tag"
-                      value={selectedRecipe.ingredients[index] || ''}
-                      onChange={(event) => updateIngredient(index, event.target.value)}
-                      autoComplete="off"
-                      disabled={Boolean(busy)}
-                    />
-                  ))}
+                  {Array.from({ length: GRID_SIZE }, (_, index) => {
+                    const ingredient = selectedRecipe.ingredients[index] || '';
+                    const entry = findMinecraftCatalogEntry(ingredient);
+                    return (
+                      <div className="crafting-cell-shell" key={`${selectedRecipe.key}-${index}`}>
+                        <button
+                          type="button"
+                          className={`crafting-cell${ingredient ? '' : ' crafting-cell--empty'}`}
+                          aria-label={`Zutat, Feld ${index + 1}: ${ingredient || 'leer'}, Minecraft-Item auswählen`}
+                          onClick={() => setItemPicker({ mode: 'ingredient', ingredientIndex: index })}
+                          disabled={Boolean(busy)}
+                        >
+                          <MinecraftItemIcon value={ingredient} size="medium" />
+                          <span className="crafting-cell-copy">
+                            <strong>{getMinecraftCatalogEntryName(entry, pickerLanguage) || (ingredient || 'Auswählen')}</strong>
+                            <small>{ingredient || 'Item oder Tag'}</small>
+                          </span>
+                        </button>
+                        {ingredient && <button
+                          type="button"
+                          className="crafting-cell-clear"
+                          aria-label={`Zutat in Feld ${index + 1} entfernen`}
+                          title="Zutat entfernen"
+                          disabled={Boolean(busy)}
+                          onClick={() => updateIngredient(index, '')}
+                        >×</button>}
+                      </div>
+                    );
+                  })}
                 </div>
                 <p className="datapack-grid-help">Zum Beispiel <code>minecraft:honeycomb</code>, <code>minecraft:birch_planks</code> oder ein Tag wie <code>#minecraft:planks</code>. Ohne Namespace wird <code>minecraft:</code> ergänzt.</p>
               </div>
               <div className="crafting-arrow" aria-hidden="true">→</div>
               <div className="crafting-result-preview">
                 <p className="eyebrow">ERGEBNIS</p>
-                <div className="result-item-icon" aria-hidden="true">{isBeeOutput ? '🐝' : '◆'}</div>
-                <strong>{outputId || 'Item-ID eingeben'}</strong>
+                <div className="result-item-icon"><MinecraftItemIcon value={outputId || selectedRecipe.resultId} size="hero" /></div>
+                <strong>{getMinecraftCatalogEntryName(outputEntry, pickerLanguage) || outputId || 'Item-ID eingeben'}</strong>
+                <small>{outputId}</small>
                 <span>× {selectedRecipe.resultCount || 0}</span>
                 {isBeeOutput && <div className="result-bee-meta"><span>Honig: {selectedRecipe.honeyLevel ?? 0}/5</span><span>Bienen: {selectedRecipe.beeCount ?? 0}/3</span></div>}
               </div>
@@ -510,6 +556,20 @@ export function DatapackCreator({ connected, snapshot }: { connected: boolean; s
           <p className="datapack-install-note">Direktinstallation braucht eine SSH-Verbindung und einen gestoppten Server. Vorhandene ZIPs werden nur nach Bestätigung und mit Sicherung ersetzt. Danach den Server starten und <code>/reload</code> ausführen.</p>
         </Tile>
       </div>
+      {itemPicker && selectedRecipe && <MinecraftItemPickerModal
+        open
+        mode={itemPicker.mode}
+        targetVersion={targetVersion}
+        currentValue={itemPicker.mode === 'ingredient' ? selectedRecipe.ingredients[itemPicker.ingredientIndex] || '' : selectedRecipe.resultId}
+        language={pickerLanguage}
+        onLanguageChange={updatePickerLanguage}
+        onSelect={(value) => {
+          if (itemPicker.mode === 'ingredient') updateIngredient(itemPicker.ingredientIndex, value);
+          else updateSelectedRecipe({ resultId: value });
+          setItemPicker(null);
+        }}
+        onClose={() => setItemPicker(null)}
+      />}
     </>
   );
 }
