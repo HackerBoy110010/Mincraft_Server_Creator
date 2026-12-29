@@ -77,6 +77,7 @@ class ServerProfile:
     java_major: int
     server_dir: str
     memory_mb: int = 4096
+    use_zgc: bool = False
     ports: PortSettings = PortSettings()
     auto_start_on_boot: bool = False
     eula_accepted: bool = False
@@ -97,6 +98,8 @@ class ServerProfile:
             raise ValidationError("Die benötigte Java-Version ist ungültig.")
         if self.memory_mb < 1024:
             raise ValidationError("Mindestens 1024 MB RAM müssen zugewiesen werden.")
+        if not isinstance(self.use_zgc, bool):
+            raise ValidationError("Die ZGC-Auswahl muss an oder aus sein.")
         if self.loader_version is not None and not re.fullmatch(
             r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", self.loader_version
         ):
@@ -136,6 +139,7 @@ class ServerProfile:
             java_major=int(data["java_major"]),
             server_dir=str(data["server_dir"]),
             memory_mb=int(data.get("memory_mb", 4096)),
+            use_zgc=data.get("use_zgc", False),
             loader_version=(str(data["loader_version"]) if data.get("loader_version") is not None else None),
             loader_family=(str(data["loader_family"]) if data.get("loader_family") is not None else None),
             launch_mode=str(data.get("launch_mode", "jar")),
@@ -156,6 +160,7 @@ class ServerProfile:
             "java_major": self.java_major,
             "server_dir": self.server_dir,
             "memory_mb": self.memory_mb,
+            "use_zgc": self.use_zgc,
             "loader_version": self.loader_version,
             "loader_family": self.loader_family,
             "launch_mode": self.launch_mode,

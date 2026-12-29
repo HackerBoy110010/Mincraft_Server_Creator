@@ -82,9 +82,8 @@ def build_java_command(profile: ServerProfile, java_path: str | Path) -> list[st
                 raise LaunchConfigurationError("user_jvm_args.txt fehlt oder ist ein unsicherer Pfad.")
             custom_gc = _has_custom_gc_selection(user_args)
             command.append("@user_jvm_args.txt")
-    use_zgc = profile.java_major >= 21 and not custom_gc
-    # Let ZGC shrink the heap while keeping a modest floor. Older Java profiles
-    # and profiles with their own collector retain the existing 1 GiB cap.
+    use_zgc = profile.java_major >= 21 and profile.use_zgc and not custom_gc
+    # Keep the historical heap floor unless the user explicitly opts into ZGC.
     xms_cap = 2048 if use_zgc else 1024
     xms = min(xms_cap, max(512, profile.memory_mb // 2))
     command.extend([f"-Xms{xms}M", f"-Xmx{profile.memory_mb}M"])

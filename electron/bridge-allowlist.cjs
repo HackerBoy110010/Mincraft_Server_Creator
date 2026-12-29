@@ -1,7 +1,7 @@
 const BRIDGE_METHODS = new Set([
   'bridge.hello', 'profiles.list', 'dashboard.snapshot', 'server.logs', 'server.backup',
   'server.start', 'server.stop', 'server.restart', 'server.autostart', 'server.version.options', 'server.version.update',
-  'eula.accept', 'settings.get', 'settings.update', 'rcon.enable',
+  'eula.accept', 'settings.get', 'settings.update', 'settings.zgc.set', 'rcon.enable',
   'geyser.config.get', 'geyser.config.update', 'geyser.config.update_yaml',
   'players.list', 'players.permissions', 'players.permission_action',
   'library.search', 'library.install', 'library.installed', 'library.update',

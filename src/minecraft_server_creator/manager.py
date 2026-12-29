@@ -1142,6 +1142,20 @@ class ServerManager:
         # Refresh the unit on the next start; it is deliberately not restarted here.
         return profile
 
+    def set_zgc_enabled(self, selector: str, enabled: bool) -> ServerProfile:
+        if not isinstance(enabled, bool):
+            raise ManagerError("Die ZGC-Auswahl muss an oder aus sein.")
+        config = self.load()
+        profile = config.find_profile(selector)
+        if self.services.is_active(profile):
+            raise ManagerError("Die Garbage-Collector-Auswahl kann nur bei gestopptem Server geändert werden.")
+        if enabled and profile.java_major < 21:
+            raise ManagerError("ZGC benötigt Java 21 oder neuer.")
+        profile.use_zgc = enabled
+        self.save(config)
+        # The systemd unit is regenerated on the next start; do not restart automatically.
+        return profile
+
     @staticmethod
     def validate_port_values(java_tcp: int, bedrock_udp: int | None, voice_udp: int | None) -> PortSettings:
         return PortSettings(

@@ -8,7 +8,7 @@ from minecraft_server_creator.systemd import SystemdUserService
 
 
 class SystemdUnitTests(unittest.TestCase):
-    def test_forge_unit_uses_generated_argument_file(self):
+    def test_forge_unit_uses_zgc_when_profile_opts_in(self):
         with tempfile.TemporaryDirectory() as temp:
             server_dir = Path(temp) / "server with spaces"
             launch_target = "libraries/net/minecraftforge/forge/1.21.4-54.1.0/unix_args.txt"
@@ -23,6 +23,7 @@ class SystemdUnitTests(unittest.TestCase):
                 minecraft_version="1.21.4",
                 java_major=21,
                 server_dir=str(server_dir),
+                use_zgc=True,
                 loader_version="54.1.0",
                 launch_mode="args",
                 launch_target=launch_target,

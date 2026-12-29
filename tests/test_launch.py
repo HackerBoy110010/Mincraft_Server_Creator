@@ -24,9 +24,9 @@ def make_profile(server_dir, **overrides):
 
 
 class LaunchTests(unittest.TestCase):
-    def test_builds_forge_argfile_command_with_zgc_memory_release(self):
+    def test_builds_forge_argfile_command_with_zgc_memory_release_when_opted_in(self):
         with tempfile.TemporaryDirectory() as temp:
-            profile = make_profile(temp, memory_mb=7168)
+            profile = make_profile(temp, memory_mb=7168, use_zgc=True)
             launch_file = Path(temp) / profile.launch_target
             launch_file.parent.mkdir(parents=True)
             launch_file.write_text("-cp fake Main", encoding="utf-8")
@@ -52,7 +52,7 @@ class LaunchTests(unittest.TestCase):
 
     def test_respects_an_explicit_gc_in_user_jvm_args(self):
         with tempfile.TemporaryDirectory() as temp:
-            profile = make_profile(temp, memory_mb=7168)
+            profile = make_profile(temp, memory_mb=7168, use_zgc=True)
             launch_file = Path(temp) / profile.launch_target
             launch_file.parent.mkdir(parents=True)
             launch_file.write_text("-cp fake Main", encoding="utf-8")
@@ -65,13 +65,14 @@ class LaunchTests(unittest.TestCase):
             self.assertNotIn("-XX:+ZGenerational", command)
             self.assertNotIn("-XX:+ZUncommit", command)
 
-    def test_builds_vanilla_jar_command_with_zgc_memory_release(self):
+    def test_builds_vanilla_jar_command_with_zgc_memory_release_when_opted_in(self):
         with tempfile.TemporaryDirectory() as temp:
             jar = Path(temp) / "server.jar"
             jar.write_bytes(b"jar")
             profile = make_profile(
                 temp,
                 server_type="vanilla",
+                use_zgc=True,
                 loader_version=None,
                 launch_mode="jar",
                 launch_target="server.jar",
@@ -100,6 +101,7 @@ class LaunchTests(unittest.TestCase):
                 temp,
                 server_type="vanilla",
                 java_major=25,
+                use_zgc=True,
                 loader_version=None,
                 launch_mode="jar",
                 launch_target="server.jar",
@@ -109,6 +111,24 @@ class LaunchTests(unittest.TestCase):
             self.assertIn("-XX:+ZUncommit", command)
             self.assertIn("-XX:ZUncommitDelay=30", command)
             self.assertNotIn("-XX:+ZGenerational", command)
+
+    def test_java_21_uses_default_gc_until_zgc_is_explicitly_enabled(self):
+        with tempfile.TemporaryDirectory() as temp:
+            jar = Path(temp) / "server.jar"
+            jar.write_bytes(b"jar")
+            profile = make_profile(
+                temp,
+                server_type="vanilla",
+                java_major=21,
+                memory_mb=7168,
+                loader_version=None,
+                launch_mode="jar",
+                launch_target="server.jar",
+            )
+            command = build_java_command(profile, "/managed/java")
+            self.assertEqual(command[1:3], ["-Xms1024M", "-Xmx7168M"])
+            self.assertNotIn("-XX:+UseZGC", command)
+            self.assertNotIn("-XX:+ZUncommit", command)
 
     def test_keeps_legacy_heap_and_gc_options_on_java_before_21(self):
         with tempfile.TemporaryDirectory() as temp:

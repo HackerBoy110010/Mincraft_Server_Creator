@@ -133,6 +133,38 @@ class FakeRcon:
 
 
 class ManagerTests(unittest.TestCase):
+    def test_zgc_is_opt_in_and_can_only_be_changed_while_stopped(self):
+        with tempfile.TemporaryDirectory() as temp:
+            services = FakeServices()
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"), metadata=FakeMetadata(), services=services
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("ZGC option")
+            self.assertFalse(profile.use_zgc)
+
+            enabled = manager.set_zgc_enabled(profile.slug, True)
+            self.assertTrue(enabled.use_zgc)
+            self.assertTrue(manager.get_profile(profile.slug).use_zgc)
+
+            services.active = True
+            with self.assertRaisesRegex(ManagerError, "nur bei gestopptem Server"):
+                manager.set_zgc_enabled(profile.slug, False)
+            self.assertTrue(manager.get_profile(profile.slug).use_zgc)
+
+    def test_zgc_cannot_be_enabled_for_pre_java_21_profiles(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"), metadata=FakeMetadata(), services=FakeServices()
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("Old Java")
+            config = manager.load()
+            config.find_profile(profile.slug).java_major = 17
+            manager.save(config)
+            with self.assertRaisesRegex(ManagerError, "Java 21"):
+                manager.set_zgc_enabled(profile.slug, True)
+
     def test_create_profile_and_write_server_properties(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "servers"

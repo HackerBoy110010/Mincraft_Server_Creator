@@ -147,6 +147,7 @@ class DashboardBridge:
             "eula.accept": self._accept_eula,
             "settings.get": self._settings,
             "settings.update": self._update_settings,
+            "settings.zgc.set": self._set_zgc_enabled,
             "rcon.enable": self._enable_rcon,
             "geyser.config.get": self._geyser_config_get,
             "geyser.config.update": self._geyser_config_update,
@@ -192,6 +193,7 @@ class DashboardBridge:
             "loader_family": profile.loader_family,
             "java_major": profile.java_major,
             "memory_mb": profile.memory_mb,
+            "use_zgc": getattr(profile, "use_zgc", False),
             "java_port": profile.ports.java_tcp,
             "autostart": profile.auto_start_on_boot,
             "eula_accepted": profile.eula_accepted,
@@ -521,11 +523,26 @@ class DashboardBridge:
                 "simulation_distance": properties.get("simulation-distance", "10"),
                 "spawn_protection": properties.get("spawn-protection", "16"),
                 "memory_mb": profile.memory_mb,
+                "use_zgc": getattr(profile, "use_zgc", False),
                 "java_port": profile.ports.java_tcp,
                 "autostart": profile.auto_start_on_boot,
             },
             "server_running": self.manager.services.is_active(profile),
         }
+
+    def _set_zgc_enabled(self, params: dict[str, Any]) -> dict[str, Any]:
+        profile = self._profile(params)
+        enabled = params.get("enabled")
+        if not isinstance(enabled, bool):
+            raise DashboardBridgeError("Die ZGC-Auswahl muss ausdrücklich an oder aus sein.")
+        self._require_stopped(profile, "Garbage-Collector-Auswahl ändern")
+        try:
+            with mod_update_lock(profile):
+                self._require_stopped(profile, "Garbage-Collector-Auswahl ändern")
+                updated = self.manager.set_zgc_enabled(profile.slug, enabled)
+        except (ManagerError, SystemdError) as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+        return {"use_zgc": updated.use_zgc, "restart_required": True}
 
     def _update_settings(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile(params)

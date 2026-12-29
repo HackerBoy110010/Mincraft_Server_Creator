@@ -27,7 +27,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 ### Windows herunterladen, installieren und aktualisieren
 
-Im [GitHub-Release v0.2.14](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.14) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.14.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
+Im [GitHub-Release v0.2.15](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.15) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.15.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
 
 Zum Bauen aus dem Quellcode brauchst du unter Windows Git sowie Node.js 22.12+ (oder 20.19+). In PowerShell im Projektordner:
 
@@ -142,13 +142,15 @@ Beim Anlegen eines Servers kann man die Werte übernehmen oder pro Serverprofil 
 
 `mcsc configure <server>` führt durch die üblichen Spieleinstellungen. Der Server muss dafür gestoppt sein; Änderungen werden beim nächsten Start übernommen.
 
-### RAM-Anzeige mit ZGC (Java 21+)
+### Optionaler Garbage Collector ZGC (Java 21+)
 
-Bei verwalteten Serverprofilen mit Java 21 oder neuer ergänzt MCSC den systemd-Startbefehl automatisch um ZGC und die Rückgabe ungenutzter Heap-Seiten: `-XX:+UseZGC -XX:+ZUncommit -XX:ZUncommitDelay=30`. Für Java 21 und 22 setzt MCSC zusätzlich `-XX:+ZGenerational`; ab Java 23 ist generational ZGC bereits der Standard. Neuere Java-Versionen haben die Umschaltoption später entfernt, deshalb lässt MCSC sie ab Java 23 weg. Das maximale Heap-Limit `-Xmx` entspricht dem RAM-Limit des Profils. Die minimale Heap-Größe `-Xms` bleibt darunter; bei Java 21+ beträgt sie höchstens 2 GiB (bei einem 7-GiB-Profil also `-Xms2048M -Xmx7168M`). Java-Versionen unter 21 behalten ihren bisherigen Startbefehl.
+MCSC verwendet standardmäßig den Java-Standard-Garbage-Collector. ZGC ist pro Serverprofil optional: Öffne **Serveroptionen → Garbage Collector**, wähle **ZGC mit Heap-Uncommit testen** und speichere die Auswahl bei gestopptem Server. Die Einstellung gilt beim nächsten Start; MCSC startet den Server nicht automatisch neu. Bestehende Profile bleiben nach dem Update standardmäßig bei ihrem bisherigen Java-Standard.
 
-ZGC kann ungenutzten Heap nach 30 Sekunden an Ubuntu zurückgeben. Das Dashboard liest den aktuellen Speicherverbrauch des systemd-Dienstes und aktualisiert ihn etwa alle 15 Sekunden. Die Anzeige fällt nicht zwingend exakt auf `-Xms`: Nicht-Heap-/Native-Speicher und die aktuelle Last bleiben bestehen. Die JVM-Änderung wird beim nächsten Serverstart wirksam; ein bereits laufender Server muss dafür neu gestartet werden.
+Wenn ZGC ausdrücklich aktiviert ist, ergänzt MCSC `-XX:+UseZGC -XX:+ZUncommit -XX:ZUncommitDelay=30`. Java 21 und 22 erhalten zusätzlich `-XX:+ZGenerational`; ab Java 23 ist generational ZGC Standard, und ab JDK 24 ist dieser Umschalter entfernt. Das Profil-Limit `-Xmx` bleibt unverändert. Bei aktiviertem ZGC ist `-Xms` höchstens 2 GiB; ohne ZGC bleibt die bisherige Obergrenze von 1 GiB bestehen. Java-Versionen unter 21 können ZGC nicht aktivieren.
 
-Bei Forge/NeoForge respektiert MCSC eine ausdrücklich in `user_jvm_args.txt` gesetzte Garbage-Collector-Auswahl und fügt dann keine eigenen ZGC-Flags hinzu. Wenn du dort bereits einen eigenen Collector konfiguriert hast, passe ZGC-/Uncommit-Optionen bei Bedarf ebenfalls selbst an.
+ZGC ist keine Garantie für bessere Leistung oder einen fest begrenzten Live-Speicherverbrauch. Uncommit kann nur nicht mehr benötigte Heap-Seiten nach Ablauf der Verzögerung freigeben; bei Last kann die JVM den Heap wieder vergrößern. Die Dashboard-RAM-Anzeige misst den aktuellen systemd-Dienstverbrauch einschließlich nativer JVM-/Prozessdaten, nicht ausschließlich den belegten Java-Heap. Wenn ZGC auf deinem Server Leistung oder RAM verschlechtert, deaktiviere es für das Profil; die Änderung gilt beim nächsten Start.
+
+Bei Forge/NeoForge respektiert MCSC eine ausdrücklich in `user_jvm_args.txt` gesetzte Garbage-Collector-Auswahl und ergänzt dann keine eigenen ZGC-Flags.
 
 ### Welt neu generieren
 

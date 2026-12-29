@@ -90,6 +90,7 @@ class ModelTests(unittest.TestCase):
             minecraft_version="1.21.4",
             java_major=21,
             server_dir="/tmp/home-server",
+            use_zgc=True,
             ports=PortSettings(25565, 19132, None),
             auto_start_on_boot=True,
         )
@@ -97,6 +98,34 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(restored.name, "Home Server")
         self.assertEqual(restored.ports, profile.ports)
         self.assertTrue(restored.auto_start_on_boot)
+        self.assertTrue(restored.use_zgc)
+
+    def test_legacy_profile_without_zgc_field_defaults_off(self):
+        data = {
+            "id": "legacy",
+            "name": "Legacy",
+            "slug": "legacy",
+            "server_type": "vanilla",
+            "minecraft_version": "1.21.4",
+            "java_major": 21,
+            "server_dir": "/tmp/legacy",
+        }
+        profile = ServerProfile.from_dict(data)
+        self.assertFalse(profile.use_zgc)
+        self.assertFalse(profile.to_dict()["use_zgc"])
+
+    def test_profile_rejects_non_boolean_zgc_value(self):
+        with self.assertRaisesRegex(ValidationError, "ZGC-Auswahl"):
+            ServerProfile(
+                id="invalid",
+                name="Invalid",
+                slug="invalid",
+                server_type="vanilla",
+                minecraft_version="1.21.4",
+                java_major=21,
+                server_dir="/tmp/invalid",
+                use_zgc="false",
+            )
 
 
 if __name__ == "__main__":

@@ -56,6 +56,7 @@ type ProfileInfo = {
   loader_family?: string | null;
   java_major?: number;
   memory_mb?: number;
+  use_zgc?: boolean;
   java_port?: number;
   autostart?: boolean;
   eula_accepted?: boolean;
@@ -333,7 +334,7 @@ function Overview({
         <Tile className="metric-tile">
           <div className="metric-header"><span>ARBEITSSPEICHER</span><Settings size={16} /></div>
           <div className="metric-value">{typeof memory === 'number' ? (memory / 1024).toFixed(1) : '—'} <span>GB</span></div>
-          <p>{connected ? `Limit ${profile?.memory_mb ? `${(profile.memory_mb / 1024).toFixed(1)} GB` : 'laut Profil'}${(profile?.java_major ?? 0) >= 21 ? ' · ZGC-Standard: Heap-Freigabe kann nach 30 s greifen' : ''}` : 'Live-Auslastung des Serverprozesses'}</p>
+          <p>{connected ? `Limit ${profile?.memory_mb ? `${(profile.memory_mb / 1024).toFixed(1)} GB` : 'laut Profil'}${profile?.use_zgc === true ? ' · ZGC aktiv, Heap-Uncommit nach 30 s' : ''}` : 'Live-Auslastung des Serverprozesses'}</p>
         </Tile>
       </section>
 
@@ -1435,6 +1436,26 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
     } finally { setBusy(false); }
   };
 
+  const saveZgcSetting = async () => {
+    if (!settings || !connected || !serverStopped) {
+      setNotice({ kind: 'warning', title: 'Server muss sicher gestoppt sein', subtitle: 'Die ZGC-Auswahl wurde nicht geändert.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await bridgeCall<{ use_zgc: boolean }>('settings.zgc.set', { enabled: settings.use_zgc === true });
+      setSettings((current) => current ? { ...current, use_zgc: result.use_zgc } : current);
+      setNotice({
+        kind: 'success',
+        title: result.use_zgc ? 'ZGC für dieses Profil aktiviert' : 'ZGC für dieses Profil deaktiviert',
+        subtitle: 'Die Auswahl wird beim nächsten Serverstart wirksam; MCSC startet den Server nicht automatisch neu.',
+      });
+      onRefresh();
+    } catch (error) {
+      setNotice({ kind: 'error', title: 'ZGC-Auswahl konnte nicht gespeichert werden', subtitle: errorText(error) });
+    } finally { setBusy(false); }
+  };
+
   const createFullBackup = async () => {
     if (!serverStopped) {
       setNotice({ kind: 'warning', title: 'Backup nur bei gestopptem Server', subtitle: 'Für eine konsistente Sicherung muss der systemd-Dienst sicher inaktiv sein.' });
@@ -1635,6 +1656,7 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
   const running = snapshot?.server.state === 'running';
   const serverStopped = connected && snapshot?.server.state === 'stopped';
   const rconSupported = snapshot?.profile.server_type === 'vanilla' || snapshot?.profile.server_type === 'fabric';
+  const zgcSettingAvailable = typeof settings?.use_zgc === 'boolean' && typeof snapshot?.profile.use_zgc === 'boolean';
   const readOnly = !serverStopped || !settings;
   const desktopUpdateCopy: Record<DesktopUpdateState['status'], string> = {
     idle: 'Du kannst jederzeit manuell nach einem stabilen Windows-Release suchen.',
@@ -1682,7 +1704,7 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
           </div>
         </Tile>
       </div>
-      {connected && snapshot && !serverStopped && <InlineNotification kind="warning" lowContrast hideCloseButton title="Serveroptionen sind schreibgeschützt" subtitle="server.properties und RCON können nur bei sicher gestopptem systemd-Dienst geändert werden. Autostart lässt sich unabhängig davon verwalten." />}
+      {connected && snapshot && !serverStopped && <InlineNotification kind="warning" lowContrast hideCloseButton title="Serveroptionen sind schreibgeschützt" subtitle="server.properties, Garbage-Collector-Auswahl und RCON können nur bei sicher gestopptem systemd-Dienst geändert werden. Autostart lässt sich unabhängig davon verwalten." />}
       <div className="settings-grid">
         <Tile className="section-tile"><p className="eyebrow">SERVER.PROPERTIES</p><h2>Spielregeln &amp; Zugang</h2>
           <form className="settings-form" onSubmit={(event) => void save(event)}>
@@ -1696,6 +1718,17 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
           </form>
         </Tile>
         <div className="settings-stack">
+          {snapshot && (snapshot.profile.java_major ?? 0) >= 21 && <Tile className="section-tile">
+            <p className="eyebrow">JAVA 21+ · EXPERIMENTELL</p><h2>Garbage Collector</h2>
+            {!zgcSettingAvailable ? <InlineNotification kind="info" lowContrast hideCloseButton title="Server-MCSC aktualisieren" subtitle="Für diese Auswahl muss MCSC auf dem Ubuntu-Server aktualisiert sein. Verwende dafür oben die Karte „MCSC auf Ubuntu aktualisieren“." /> : <>
+              <p className="settings-footnote">ZGC ist standardmäßig aus. Beim Einschalten ergänzt MCSC ZGC samt Heap-Uncommit (30 Sekunden); das garantiert weder bessere Leistung noch einen festen RAM-Verbrauch. Bei Forge/NeoForge hat eine eigene GC-Auswahl in user_jvm_args.txt Vorrang. Die Änderung gilt beim nächsten Start; der Server bleibt gestoppt.</p>
+              <Select id="setting-use-zgc" labelText="ZGC für dieses Profil" value={String(settings?.use_zgc === true)} onChange={(event) => update('use_zgc', event.target.value === 'true')} disabled={!connected || !serverStopped || busy}>
+                <SelectItem value="false" text="Aus · Java-Standard verwenden" />
+                <SelectItem value="true" text="Ein · ZGC mit Heap-Uncommit testen" />
+              </Select>
+              <Button kind="primary" disabled={!connected || !serverStopped || busy || settings?.use_zgc === snapshot.profile.use_zgc} onClick={() => void saveZgcSetting()}>{busy ? 'Speichert …' : 'GC-Auswahl speichern'}</Button>
+            </>}
+          </Tile>}
           {snapshot && ['vanilla', 'fabric'].includes(snapshot.profile.server_type) && <Tile className="section-tile version-update-card"><p className="eyebrow">{snapshot.profile.server_type === 'fabric' ? 'MINECRAFT · FABRIC' : 'VANILLA · MINECRAFT'}</p><h2>Server-Version ändern</h2><p className="settings-footnote">Nur stabile, offiziell gelistete Minecraft-Versionen{snapshot.profile.server_type === 'fabric' ? ' und stabile Fabric-Loader' : ''} werden angeboten. Vor jeder echten Änderung erstellt MCSC ein vollständiges und geprüftes Backup. Der Server bleibt danach gestoppt; Mods und Geyser werden nicht automatisch angepasst.</p>
             {versionError && <InlineNotification kind="error" lowContrast hideCloseButton title="Versionsoptionen konnten nicht geladen werden" subtitle={versionError} />}
             {versionLoading && <p className="settings-footnote">Stabile Minecraft- und Fabric-Versionen werden aus den offiziellen Metadaten geladen …</p>}

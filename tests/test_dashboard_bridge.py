@@ -41,6 +41,21 @@ class DashboardBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(DashboardBridgeError, "ausdrückliche Bestätigung"):
             bridge.handle("geyser.config.update_yaml", {"content": "bedrock: {}"})
 
+    def test_zgc_setting_route_requires_boolean_and_saves_while_stopped(self):
+        profile = SimpleNamespace(slug="home")
+        manager = Mock()
+        manager.set_zgc_enabled.return_value = SimpleNamespace(use_zgc=True)
+        bridge = DashboardBridge(manager=manager)
+        with patch.object(bridge, "_profile", return_value=profile), patch.object(bridge, "_require_stopped") as stopped, patch(
+            "minecraft_server_creator.dashboard_bridge.mod_update_lock", return_value=nullcontext()
+        ):
+            with self.assertRaisesRegex(DashboardBridgeError, "ausdrücklich an oder aus"):
+                bridge.handle("settings.zgc.set", {"enabled": "true"})
+            result = bridge.handle("settings.zgc.set", {"enabled": True})
+        self.assertEqual(result, {"use_zgc": True, "restart_required": True})
+        self.assertEqual(stopped.call_count, 2)
+        manager.set_zgc_enabled.assert_called_once_with("home", True)
+
     def test_library_update_route_requires_confirmation_and_only_accepts_mods_or_datapacks(self):
         bridge = DashboardBridge()
         with self.assertRaisesRegex(DashboardBridgeError, "ausdrückliche Bestätigung"):
