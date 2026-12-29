@@ -27,7 +27,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 ### Windows herunterladen, installieren und aktualisieren
 
-Im [GitHub-Release v0.2.13](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.13) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.13.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
+Im [GitHub-Release v0.2.14](https://github.com/HackerBoy110010/Mincraft_Server_Creator/releases/tag/v0.2.14) findest du den Windows-Installer `MCSC.Dashboard.Setup.0.2.14.exe`. Für spätere Versionen lädst du unter **GitHub → Releases** jeweils den Installer `MCSC.Dashboard.Setup.<Version>.exe` herunter und startest ihn. Der Installer wird im Release-Workflow für Windows gebaut. Bei veröffentlichten Updates prüft die installierte Windows-App beim Start und zusätzlich über **Serveroptionen → Windows-App aktualisieren** nach einer stabilen Version. Du entscheidest, wann der Download startet und wann die App für die Installation neu gestartet wird. In-App-Updates sind derzeit für veröffentlichte Windows-Installer vorgesehen, nicht für die Browser-Vorschau oder den Entwicklungsmodus.
 
 Zum Bauen aus dem Quellcode brauchst du unter Windows Git sowie Node.js 22.12+ (oder 20.19+). In PowerShell im Projektordner:
 
@@ -141,6 +141,14 @@ mcsc dashboard-bridge --help
 Beim Anlegen eines Servers kann man die Werte übernehmen oder pro Serverprofil ändern. Das Setzen dieser Ports öffnet weder die Betriebssystem-Firewall noch den Heimrouter. Routerweiterleitung und lokale Firewallregeln bleiben manuell. Geyser-Fabric kann mit `mcsc geyser install <server>` installiert werden; die passende stabile Fabric API wird dabei automatisch ergänzt. Für den aktuellen 26.3-Build ist eine ausdrückliche Beta-Zustimmung erforderlich (im Terminal bestätigen, nichtinteraktiv `--allow-beta --yes`). Nach dem ersten Serverstart die Geyser-Konfiguration anlegen lassen, den Server stoppen und `mcsc geyser configure <server>` ausführen. Mit NetherNet müssen TCP und UDP auf dem Bedrock-Port erreichbar sein. Simple Voice Chat muss separat installiert und konfiguriert werden.
 
 `mcsc configure <server>` führt durch die üblichen Spieleinstellungen. Der Server muss dafür gestoppt sein; Änderungen werden beim nächsten Start übernommen.
+
+### RAM-Anzeige mit ZGC (Java 21+)
+
+Bei verwalteten Serverprofilen mit Java 21 oder neuer ergänzt MCSC den systemd-Startbefehl automatisch um ZGC und die Rückgabe ungenutzter Heap-Seiten: `-XX:+UseZGC -XX:+ZUncommit -XX:ZUncommitDelay=30`. Für Java 21 und 22 setzt MCSC zusätzlich `-XX:+ZGenerational`; ab Java 23 ist generational ZGC bereits der Standard. Neuere Java-Versionen haben die Umschaltoption später entfernt, deshalb lässt MCSC sie ab Java 23 weg. Das maximale Heap-Limit `-Xmx` entspricht dem RAM-Limit des Profils. Die minimale Heap-Größe `-Xms` bleibt darunter; bei Java 21+ beträgt sie höchstens 2 GiB (bei einem 7-GiB-Profil also `-Xms2048M -Xmx7168M`). Java-Versionen unter 21 behalten ihren bisherigen Startbefehl.
+
+ZGC kann ungenutzten Heap nach 30 Sekunden an Ubuntu zurückgeben. Das Dashboard liest den aktuellen Speicherverbrauch des systemd-Dienstes und aktualisiert ihn etwa alle 15 Sekunden. Die Anzeige fällt nicht zwingend exakt auf `-Xms`: Nicht-Heap-/Native-Speicher und die aktuelle Last bleiben bestehen. Die JVM-Änderung wird beim nächsten Serverstart wirksam; ein bereits laufender Server muss dafür neu gestartet werden.
+
+Bei Forge/NeoForge respektiert MCSC eine ausdrücklich in `user_jvm_args.txt` gesetzte Garbage-Collector-Auswahl und fügt dann keine eigenen ZGC-Flags hinzu. Wenn du dort bereits einen eigenen Collector konfiguriert hast, passe ZGC-/Uncommit-Optionen bei Bedarf ebenfalls selbst an.
 
 ### Welt neu generieren
 

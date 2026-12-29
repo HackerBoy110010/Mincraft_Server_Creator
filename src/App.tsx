@@ -333,7 +333,7 @@ function Overview({
         <Tile className="metric-tile">
           <div className="metric-header"><span>ARBEITSSPEICHER</span><Settings size={16} /></div>
           <div className="metric-value">{typeof memory === 'number' ? (memory / 1024).toFixed(1) : '—'} <span>GB</span></div>
-          <p>{connected ? `Limit ${profile?.memory_mb ? `${(profile.memory_mb / 1024).toFixed(1)} GB` : 'laut Profil'}` : 'Live-Auslastung des Serverprozesses'}</p>
+          <p>{connected ? `Limit ${profile?.memory_mb ? `${(profile.memory_mb / 1024).toFixed(1)} GB` : 'laut Profil'}${(profile?.java_major ?? 0) >= 21 ? ' · ZGC-Standard: Heap-Freigabe kann nach 30 s greifen' : ''}` : 'Live-Auslastung des Serverprozesses'}</p>
         </Tile>
       </section>
 
