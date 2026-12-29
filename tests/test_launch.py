@@ -130,6 +130,22 @@ class LaunchTests(unittest.TestCase):
             self.assertNotIn("-XX:+UseZGC", command)
             self.assertNotIn("-XX:+ZUncommit", command)
 
+    def test_uses_configured_start_and_maximum_heap_limits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            jar = Path(temp) / "server.jar"
+            jar.write_bytes(b"jar")
+            profile = make_profile(
+                temp,
+                server_type="vanilla",
+                memory_mb=7168,
+                memory_min_mb=1536,
+                loader_version=None,
+                launch_mode="jar",
+                launch_target="server.jar",
+            )
+            command = build_java_command(profile, "/managed/java")
+            self.assertEqual(command[1:3], ["-Xms1536M", "-Xmx7168M"])
+
     def test_keeps_legacy_heap_and_gc_options_on_java_before_21(self):
         with tempfile.TemporaryDirectory() as temp:
             jar = Path(temp) / "server.jar"

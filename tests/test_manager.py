@@ -133,6 +133,39 @@ class FakeRcon:
 
 
 class ManagerTests(unittest.TestCase):
+    def test_memory_limits_persist_and_require_a_stopped_server(self):
+        with tempfile.TemporaryDirectory() as temp:
+            services = FakeServices()
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"), metadata=FakeMetadata(), services=services
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("RAM sliders")
+
+            updated = manager.set_memory_limits(profile.slug, 1536, 7168)
+            self.assertEqual(updated.memory_min_mb, 1536)
+            self.assertEqual(updated.memory_mb, 7168)
+            restored = manager.get_profile(profile.slug)
+            self.assertEqual(restored.effective_memory_min_mb, 1536)
+            self.assertEqual(restored.memory_mb, 7168)
+
+            services.active = True
+            with self.assertRaisesRegex(ManagerError, "nur bei gestopptem Server"):
+                manager.set_memory_limits(profile.slug, 1024, 4096)
+            self.assertEqual(manager.get_profile(profile.slug).memory_mb, 7168)
+
+    def test_memory_limits_reject_minimum_above_maximum(self):
+        with tempfile.TemporaryDirectory() as temp:
+            manager = ServerManager(
+                store=ConfigStore(Path(temp) / "config.json"), metadata=FakeMetadata(), services=FakeServices()
+            )
+            manager.setup(Path(temp) / "servers", PortSettings())
+            profile = manager.create_server("RAM validation")
+            with self.assertRaisesRegex(ManagerError, "nicht überschreiten"):
+                manager.set_memory_limits(profile.slug, 2048, 1024)
+            with self.assertRaisesRegex(ManagerError, "mindestens 512 MB"):
+                manager.set_memory_limits(profile.slug, 256, 4096)
+
     def test_zgc_is_opt_in_and_can_only_be_changed_while_stopped(self):
         with tempfile.TemporaryDirectory() as temp:
             services = FakeServices()

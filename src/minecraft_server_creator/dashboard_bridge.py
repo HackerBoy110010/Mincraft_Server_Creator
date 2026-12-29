@@ -147,6 +147,7 @@ class DashboardBridge:
             "eula.accept": self._accept_eula,
             "settings.get": self._settings,
             "settings.update": self._update_settings,
+            "settings.memory.set": self._set_memory_limits,
             "settings.zgc.set": self._set_zgc_enabled,
             "rcon.enable": self._enable_rcon,
             "geyser.config.get": self._geyser_config_get,
@@ -193,6 +194,7 @@ class DashboardBridge:
             "loader_family": profile.loader_family,
             "java_major": profile.java_major,
             "memory_mb": profile.memory_mb,
+            "memory_min_mb": getattr(profile, "effective_memory_min_mb", None),
             "use_zgc": getattr(profile, "use_zgc", False),
             "java_port": profile.ports.java_tcp,
             "autostart": profile.auto_start_on_boot,
@@ -523,11 +525,36 @@ class DashboardBridge:
                 "simulation_distance": properties.get("simulation-distance", "10"),
                 "spawn_protection": properties.get("spawn-protection", "16"),
                 "memory_mb": profile.memory_mb,
+                "memory_min_mb": getattr(profile, "effective_memory_min_mb", None),
                 "use_zgc": getattr(profile, "use_zgc", False),
                 "java_port": profile.ports.java_tcp,
                 "autostart": profile.auto_start_on_boot,
             },
             "server_running": self.manager.services.is_active(profile),
+        }
+
+    def _set_memory_limits(self, params: dict[str, Any]) -> dict[str, Any]:
+        profile = self._profile(params)
+        minimum_mb = params.get("min_mb")
+        maximum_mb = params.get("max_mb")
+        if (
+            isinstance(minimum_mb, bool)
+            or not isinstance(minimum_mb, int)
+            or isinstance(maximum_mb, bool)
+            or not isinstance(maximum_mb, int)
+        ):
+            raise DashboardBridgeError("Minimales und maximales Heap-Limit müssen ganzzahlige MB-Werte sein.")
+        self._require_stopped(profile, "Heap-Limits ändern")
+        try:
+            with mod_update_lock(profile):
+                self._require_stopped(profile, "Heap-Limits ändern")
+                updated = self.manager.set_memory_limits(profile.slug, minimum_mb, maximum_mb)
+        except (ManagerError, SystemdError) as exc:
+            raise DashboardBridgeError(str(exc)) from exc
+        return {
+            "memory_min_mb": updated.effective_memory_min_mb,
+            "memory_mb": updated.memory_mb,
+            "restart_required": True,
         }
 
     def _set_zgc_enabled(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -542,7 +569,11 @@ class DashboardBridge:
                 updated = self.manager.set_zgc_enabled(profile.slug, enabled)
         except (ManagerError, SystemdError) as exc:
             raise DashboardBridgeError(str(exc)) from exc
-        return {"use_zgc": updated.use_zgc, "restart_required": True}
+        return {
+            "use_zgc": updated.use_zgc,
+            "memory_min_mb": updated.effective_memory_min_mb,
+            "restart_required": True,
+        }
 
     def _update_settings(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile(params)

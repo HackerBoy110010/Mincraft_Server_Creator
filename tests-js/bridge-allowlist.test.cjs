@@ -2,9 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { BRIDGE_METHODS } = require('../electron/bridge-allowlist.cjs');
 
-test('desktop IPC explicitly allows implemented backup, version, Geyser and library routes', () => {
+test('desktop IPC explicitly allows implemented settings, backup, version, Geyser and library routes', () => {
   const requiredMethods = [
     'server.backup',
+    'settings.memory.set',
     'settings.zgc.set',
     'server.version.options',
     'server.version.update',

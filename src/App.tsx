@@ -10,6 +10,7 @@ import {
   InlineNotification,
   Select,
   SelectItem,
+  Slider,
   SideNav,
   SideNavItems,
   SideNavLink,
@@ -56,6 +57,7 @@ type ProfileInfo = {
   loader_family?: string | null;
   java_major?: number;
   memory_mb?: number;
+  memory_min_mb?: number;
   use_zgc?: boolean;
   java_port?: number;
   autostart?: boolean;
@@ -334,7 +336,7 @@ function Overview({
         <Tile className="metric-tile">
           <div className="metric-header"><span>ARBEITSSPEICHER</span><Settings size={16} /></div>
           <div className="metric-value">{typeof memory === 'number' ? (memory / 1024).toFixed(1) : '—'} <span>GB</span></div>
-          <p>{connected ? `Limit ${profile?.memory_mb ? `${(profile.memory_mb / 1024).toFixed(1)} GB` : 'laut Profil'}${profile?.use_zgc === true ? ' · ZGC aktiv, Heap-Uncommit nach 30 s' : ''}` : 'Live-Auslastung des Serverprozesses'}</p>
+          <p>{connected ? `Heap -Xms ${typeof profile?.memory_min_mb === 'number' ? formatBytes(profile.memory_min_mb * 1024 * 1024) : '—'} · -Xmx ${typeof profile?.memory_mb === 'number' ? formatBytes(profile.memory_mb * 1024 * 1024) : '—'}${profile?.use_zgc === true ? ' · ZGC aktiv, Uncommit 30 s' : ''}` : 'Live-Auslastung des Serverprozesses'}</p>
         </Tile>
       </section>
 
@@ -1406,6 +1408,11 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
   };
 
   const update = <K extends string,>(key: K, value: unknown) => setSettings((current) => current ? { ...current, [key]: value } : current);
+  const updateMemoryMaximum = (value: number) => setSettings((current) => {
+    if (!current) return current;
+    const currentMinimum = typeof current.memory_min_mb === 'number' ? current.memory_min_mb : 512;
+    return { ...current, memory_mb: value, memory_min_mb: Math.min(currentMinimum, value) };
+  });
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!settings) return;
@@ -1428,11 +1435,42 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
     setBusy(true);
     try {
       const result = await bridgeCall<{ settings: Record<string, unknown>; backup_path?: string }>('settings.update', { settings: changes });
-      setSettings(result.settings);
+      setSettings((current) => current ? {
+        ...result.settings,
+        memory_mb: current.memory_mb,
+        memory_min_mb: current.memory_min_mb,
+        use_zgc: current.use_zgc,
+      } : result.settings);
       setNotice({ kind: 'success', title: 'Serveroptionen gespeichert', subtitle: `Die Änderungen werden beim nächsten Start wirksam. Sicherung: ${result.backup_path || 'nicht verfügbar'}` });
       onRefresh();
     } catch (error) {
       setNotice({ kind: 'error', title: 'Serveroptionen konnten nicht gespeichert werden', subtitle: errorText(error) });
+    } finally { setBusy(false); }
+  };
+
+  const saveMemoryLimits = async () => {
+    if (!settings || !connected || !serverStopped) {
+      setNotice({ kind: 'warning', title: 'Server muss sicher gestoppt sein', subtitle: 'Die Heap-Limits wurden nicht geändert.' });
+      return;
+    }
+    const minimumMb = Number(settings.memory_min_mb);
+    const maximumMb = Number(settings.memory_mb);
+    if (!Number.isInteger(minimumMb) || !Number.isInteger(maximumMb) || minimumMb < 512 || maximumMb < 1024 || minimumMb > maximumMb) {
+      setNotice({ kind: 'error', title: 'Ungültige Heap-Limits', subtitle: 'Xms muss mindestens 512 MB und darf nicht größer als Xmx sein; Xmx muss mindestens 1024 MB betragen.' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await bridgeCall<{ memory_min_mb: number; memory_mb: number }>('settings.memory.set', { min_mb: minimumMb, max_mb: maximumMb });
+      setSettings((current) => current ? { ...current, memory_min_mb: result.memory_min_mb, memory_mb: result.memory_mb } : current);
+      setNotice({
+        kind: 'success',
+        title: 'Start- und Maximal-RAM gespeichert',
+        subtitle: `-Xms ${formatBytes(result.memory_min_mb * 1024 * 1024)} · -Xmx ${formatBytes(result.memory_mb * 1024 * 1024)}. Wirksam beim nächsten Start; MCSC startet den Server nicht automatisch neu.`,
+      });
+      onRefresh();
+    } catch (error) {
+      setNotice({ kind: 'error', title: 'Heap-Limits konnten nicht gespeichert werden', subtitle: errorText(error) });
     } finally { setBusy(false); }
   };
 
@@ -1443,8 +1481,14 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
     }
     setBusy(true);
     try {
-      const result = await bridgeCall<{ use_zgc: boolean }>('settings.zgc.set', { enabled: settings.use_zgc === true });
-      setSettings((current) => current ? { ...current, use_zgc: result.use_zgc } : current);
+      const result = await bridgeCall<{ use_zgc: boolean; memory_min_mb?: number }>('settings.zgc.set', { enabled: settings.use_zgc === true });
+      setSettings((current) => current ? {
+        ...current,
+        use_zgc: result.use_zgc,
+        memory_min_mb: typeof result.memory_min_mb === 'number' && current.memory_min_mb === snapshot?.profile.memory_min_mb
+          ? result.memory_min_mb
+          : current.memory_min_mb,
+      } : current);
       setNotice({
         kind: 'success',
         title: result.use_zgc ? 'ZGC für dieses Profil aktiviert' : 'ZGC für dieses Profil deaktiviert',
@@ -1657,6 +1701,11 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
   const serverStopped = connected && snapshot?.server.state === 'stopped';
   const rconSupported = snapshot?.profile.server_type === 'vanilla' || snapshot?.profile.server_type === 'fabric';
   const zgcSettingAvailable = typeof settings?.use_zgc === 'boolean' && typeof snapshot?.profile.use_zgc === 'boolean';
+  const memorySettingAvailable = typeof settings?.memory_mb === 'number' && typeof settings?.memory_min_mb === 'number'
+    && typeof snapshot?.profile.memory_mb === 'number' && typeof snapshot?.profile.memory_min_mb === 'number';
+  const memoryMaximumMb = typeof settings?.memory_mb === 'number' ? settings.memory_mb : snapshot?.profile.memory_mb ?? 4096;
+  const memoryMinimumMb = typeof settings?.memory_min_mb === 'number' ? settings.memory_min_mb : snapshot?.profile.memory_min_mb ?? Math.min(1024, memoryMaximumMb);
+  const memorySliderMaxMb = Math.max(65536, memoryMaximumMb);
   const readOnly = !serverStopped || !settings;
   const desktopUpdateCopy: Record<DesktopUpdateState['status'], string> = {
     idle: 'Du kannst jederzeit manuell nach einem stabilen Windows-Release suchen.',
@@ -1718,6 +1767,15 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
           </form>
         </Tile>
         <div className="settings-stack">
+          {snapshot && <Tile className="section-tile">
+            <p className="eyebrow">JAVA-HEAP</p><h2>Start- und Maximal-RAM</h2>
+            {!memorySettingAvailable ? <InlineNotification kind="info" lowContrast hideCloseButton title="Server-MCSC aktualisieren" subtitle="Für diese Regler muss MCSC auf dem Ubuntu-Server aktualisiert sein. Verwende dafür oben die Karte „MCSC auf Ubuntu aktualisieren“." /> : <>
+              <p className="settings-footnote">Xms setzt den anfänglichen/minimalen Java-Heap; Xmx begrenzt den Heap nach oben. Der gesamte Prozess kann durch nativen Speicher mehr RAM belegen. Lass auch dem Betriebssystem genügend Reserve. Die Werte gelten beim nächsten Start; der Server bleibt gestoppt.</p>
+              <Slider id="setting-memory-max" labelText={`Maximaler Heap (-Xmx): ${memoryMaximumMb} MB / ${formatBytes(memoryMaximumMb * 1024 * 1024)}`} min={1024} max={memorySliderMaxMb} step={1} value={memoryMaximumMb} onChange={({ value }) => updateMemoryMaximum(value)} disabled={!connected || !serverStopped || busy} />
+              <Slider id="setting-memory-min" labelText={`Start-/Mindest-Heap (-Xms): ${memoryMinimumMb} MB / ${formatBytes(memoryMinimumMb * 1024 * 1024)}`} min={512} max={memoryMaximumMb} step={1} value={memoryMinimumMb} onChange={({ value }) => update('memory_min_mb', value)} disabled={!connected || !serverStopped || busy} />
+              <Button kind="primary" disabled={!connected || !serverStopped || busy || !memorySettingAvailable || (memoryMaximumMb === snapshot.profile.memory_mb && memoryMinimumMb === snapshot.profile.memory_min_mb)} onClick={() => void saveMemoryLimits()}>{busy ? 'Speichert …' : 'RAM-Regler speichern'}</Button>
+            </>}
+          </Tile>}
           {snapshot && (snapshot.profile.java_major ?? 0) >= 21 && <Tile className="section-tile">
             <p className="eyebrow">JAVA 21+ · EXPERIMENTELL</p><h2>Garbage Collector</h2>
             {!zgcSettingAvailable ? <InlineNotification kind="info" lowContrast hideCloseButton title="Server-MCSC aktualisieren" subtitle="Für diese Auswahl muss MCSC auf dem Ubuntu-Server aktualisiert sein. Verwende dafür oben die Karte „MCSC auf Ubuntu aktualisieren“." /> : <>
@@ -1744,7 +1802,7 @@ function SettingsPage({ connected, snapshot, onRefresh, progressEvent }: { conne
             <Button kind="primary" disabled={!connected || !serverStopped || versionBusy || versionLoading || !selectedMinecraftVersion || (snapshot.profile.server_type === 'fabric' && !selectedFabricLoader) || (selectedMinecraftVersion === snapshot.profile.minecraft_version && (snapshot.profile.server_type !== 'fabric' || selectedFabricLoader === snapshot.profile.loader_version))} onClick={() => void applyServerVersion()}>{versionBusy ? 'Versionswechsel läuft …' : 'Version mit Pflicht-Backup umstellen'}</Button>
           </Tile>}
           <Tile className="section-tile"><p className="eyebrow">DATENSICHERUNG</p><h2>Vollständiges Server-Backup</h2><p className="settings-footnote">Sichert Welt, Konfiguration, Mods und Serverdateien in ein geprüftes Archiv. Der Server muss für ein konsistentes Backup gestoppt sein; Logs und ältere Backup-Archive werden ausgeschlossen.</p>{backupBusy && progressEvent?.event === 'progress' && <div className="bridge-progress"><span>{String(progressEvent.data?.phase || 'Server-Backup')}</span><progress /><small>Backup wird erstellt …</small></div>}<Button kind="tertiary" renderIcon={Save} disabled={!connected || !serverStopped || backupBusy} onClick={() => void createFullBackup()}>{backupBusy ? 'Backup läuft …' : 'Vollständiges Backup erstellen'}</Button></Tile>
-          <Tile className="section-tile"><p className="eyebrow">SYSTEMD</p><h2>Serverdienst</h2><div className="settings-preview-list"><div><span>Dienststatus</span><Tag type={running ? 'green' : 'cool-gray'}>{snapshot?.server.state || '—'}</Tag></div><div><span>Autostart</span><Tag type={settings?.autostart === true ? 'green' : 'cool-gray'}>{settings?.autostart === true ? 'Ein' : 'Aus'}</Tag></div><div><span>Java-Port</span><span>{String(settings?.java_port ?? '—')}</span></div><div><span>Serverordner</span><span>{snapshot?.profile.server_dir || DEFAULT_SERVER_PATH}</span></div><div><span>Speicherlimit</span><span>{typeof settings?.memory_mb === 'number' ? `${formatBytes(settings.memory_mb * 1024 * 1024)} RAM` : '—'}</span></div></div><Button kind="tertiary" disabled={!connected || busy} onClick={() => void setAutostart()}>{settings?.autostart === true ? 'Autostart ausschalten' : 'Autostart einschalten'}</Button></Tile>
+          <Tile className="section-tile"><p className="eyebrow">SYSTEMD</p><h2>Serverdienst</h2><div className="settings-preview-list"><div><span>Dienststatus</span><Tag type={running ? 'green' : 'cool-gray'}>{snapshot?.server.state || '—'}</Tag></div><div><span>Autostart</span><Tag type={settings?.autostart === true ? 'green' : 'cool-gray'}>{settings?.autostart === true ? 'Ein' : 'Aus'}</Tag></div><div><span>Java-Port</span><span>{String(settings?.java_port ?? '—')}</span></div><div><span>Serverordner</span><span>{snapshot?.profile.server_dir || DEFAULT_SERVER_PATH}</span></div><div><span>Start-Heap (-Xms)</span><span>{typeof snapshot?.profile.memory_min_mb === 'number' ? formatBytes(snapshot.profile.memory_min_mb * 1024 * 1024) : '—'}</span></div><div><span>Maximal-Heap (-Xmx)</span><span>{typeof settings?.memory_mb === 'number' ? formatBytes(settings.memory_mb * 1024 * 1024) : '—'}</span></div></div><Button kind="tertiary" disabled={!connected || busy} onClick={() => void setAutostart()}>{settings?.autostart === true ? 'Autostart ausschalten' : 'Autostart einschalten'}</Button></Tile>
           <Tile className="section-tile"><p className="eyebrow">LOKALE VERWALTUNG</p><h2>RCON</h2><div className="settings-preview-list"><div><span>Status</span><Tag type={snapshot?.rcon_enabled ? 'green' : 'cool-gray'}>{snapshot?.rcon_enabled ? 'Eingerichtet' : 'Nicht eingerichtet'}</Tag></div><div><span>Bindung</span><span>127.0.0.1 · nur lokal</span></div></div><p className="settings-footnote">RCON ermöglicht Live-Spielerliste und Moderation. Das Passwort bleibt in einer lokalen Datei mit restriktiven Rechten; der RCON-Port wird nicht öffentlich gebunden.</p>{!snapshot?.rcon_enabled && rconSupported && <Button kind="tertiary" disabled={!serverStopped || busy} onClick={() => void enableRcon()}>{busy ? 'Richte ein …' : 'Lokales RCON einrichten'}</Button>}{!snapshot?.rcon_enabled && snapshot && !rconSupported && <p className="settings-footnote">Lokales RCON wird derzeit nur für Vanilla- und Fabric-Serverprofile unterstützt.</p>}</Tile>
         </div>
       </div>

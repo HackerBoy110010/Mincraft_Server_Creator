@@ -1133,13 +1133,32 @@ class ServerManager:
         return archive_path
 
     def set_memory(self, selector: str, memory_mb: int) -> ServerProfile:
-        if memory_mb < 1024:
-            raise ManagerError("Mindestens 1024 MB RAM müssen zugewiesen werden.")
+        if isinstance(memory_mb, bool) or not isinstance(memory_mb, int) or memory_mb < 1024:
+            raise ManagerError("Das maximale Heap-Limit muss mindestens 1024 MB betragen.")
         config = self.load()
         profile = config.find_profile(selector)
         profile.memory_mb = memory_mb
+        if profile.memory_min_mb is not None and profile.memory_min_mb > memory_mb:
+            profile.memory_min_mb = memory_mb
         self.save(config)
         # Refresh the unit on the next start; it is deliberately not restarted here.
+        return profile
+
+    def set_memory_limits(self, selector: str, minimum_mb: int, maximum_mb: int) -> ServerProfile:
+        if isinstance(maximum_mb, bool) or not isinstance(maximum_mb, int) or maximum_mb < 1024:
+            raise ManagerError("Das maximale Heap-Limit muss mindestens 1024 MB betragen.")
+        if isinstance(minimum_mb, bool) or not isinstance(minimum_mb, int) or minimum_mb < 512:
+            raise ManagerError("Das minimale Heap-Limit muss mindestens 512 MB betragen.")
+        if minimum_mb > maximum_mb:
+            raise ManagerError("Das minimale Heap-Limit darf das maximale Heap-Limit nicht überschreiten.")
+        config = self.load()
+        profile = config.find_profile(selector)
+        if self.services.is_active(profile):
+            raise ManagerError("Heap-Limits können nur bei gestopptem Server geändert werden.")
+        profile.memory_mb = maximum_mb
+        profile.memory_min_mb = minimum_mb
+        self.save(config)
+        # The systemd unit is regenerated on the next start; do not restart automatically.
         return profile
 
     def set_zgc_enabled(self, selector: str, enabled: bool) -> ServerProfile:

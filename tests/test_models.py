@@ -91,6 +91,7 @@ class ModelTests(unittest.TestCase):
             java_major=21,
             server_dir="/tmp/home-server",
             use_zgc=True,
+            memory_min_mb=1536,
             ports=PortSettings(25565, 19132, None),
             auto_start_on_boot=True,
         )
@@ -99,6 +100,8 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(restored.ports, profile.ports)
         self.assertTrue(restored.auto_start_on_boot)
         self.assertTrue(restored.use_zgc)
+        self.assertEqual(restored.memory_min_mb, 1536)
+        self.assertEqual(restored.effective_memory_min_mb, 1536)
 
     def test_legacy_profile_without_zgc_field_defaults_off(self):
         data = {
@@ -113,6 +116,38 @@ class ModelTests(unittest.TestCase):
         profile = ServerProfile.from_dict(data)
         self.assertFalse(profile.use_zgc)
         self.assertFalse(profile.to_dict()["use_zgc"])
+        self.assertIsNone(profile.memory_min_mb)
+        self.assertEqual(profile.effective_memory_min_mb, 1024)
+        self.assertIsNone(profile.to_dict()["memory_min_mb"])
+
+    def test_profile_rejects_invalid_maximum_heap_limits(self):
+        for value in (1023, 4096.5, True):
+            with self.subTest(value=value), self.assertRaisesRegex(ValidationError, "maximale Heap-Limit"):
+                ServerProfile(
+                    id="bad-memory",
+                    name="Bad memory",
+                    slug="bad-memory",
+                    server_type="vanilla",
+                    minecraft_version="1.21.4",
+                    java_major=21,
+                    server_dir="/tmp/bad-memory",
+                    memory_mb=value,
+                )
+
+    def test_profile_rejects_invalid_minimum_heap_limits(self):
+        for value in (511, 4097, 1536.5, True):
+            with self.subTest(value=value), self.assertRaisesRegex(ValidationError, "minimale Heap-Limit"):
+                ServerProfile(
+                    id="bad-memory",
+                    name="Bad memory",
+                    slug="bad-memory",
+                    server_type="vanilla",
+                    minecraft_version="1.21.4",
+                    java_major=21,
+                    server_dir="/tmp/bad-memory",
+                    memory_mb=4096,
+                    memory_min_mb=value,
+                )
 
     def test_profile_rejects_non_boolean_zgc_value(self):
         with self.assertRaisesRegex(ValidationError, "ZGC-Auswahl"):

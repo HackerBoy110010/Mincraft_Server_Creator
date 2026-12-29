@@ -41,10 +41,25 @@ class DashboardBridgeTests(unittest.TestCase):
         with self.assertRaisesRegex(DashboardBridgeError, "ausdrückliche Bestätigung"):
             bridge.handle("geyser.config.update_yaml", {"content": "bedrock: {}"})
 
+    def test_memory_setting_route_validates_and_saves_both_heap_limits(self):
+        profile = SimpleNamespace(slug="home")
+        manager = Mock()
+        manager.set_memory_limits.return_value = SimpleNamespace(memory_mb=7168, effective_memory_min_mb=1536)
+        bridge = DashboardBridge(manager=manager)
+        with patch.object(bridge, "_profile", return_value=profile), patch.object(bridge, "_require_stopped") as stopped, patch(
+            "minecraft_server_creator.dashboard_bridge.mod_update_lock", return_value=nullcontext()
+        ):
+            with self.assertRaisesRegex(DashboardBridgeError, "ganzzahlige MB-Werte"):
+                bridge.handle("settings.memory.set", {"min_mb": True, "max_mb": 7168})
+            result = bridge.handle("settings.memory.set", {"min_mb": 1536, "max_mb": 7168})
+        self.assertEqual(result, {"memory_min_mb": 1536, "memory_mb": 7168, "restart_required": True})
+        self.assertEqual(stopped.call_count, 2)
+        manager.set_memory_limits.assert_called_once_with("home", 1536, 7168)
+
     def test_zgc_setting_route_requires_boolean_and_saves_while_stopped(self):
         profile = SimpleNamespace(slug="home")
         manager = Mock()
-        manager.set_zgc_enabled.return_value = SimpleNamespace(use_zgc=True)
+        manager.set_zgc_enabled.return_value = SimpleNamespace(use_zgc=True, effective_memory_min_mb=2048)
         bridge = DashboardBridge(manager=manager)
         with patch.object(bridge, "_profile", return_value=profile), patch.object(bridge, "_require_stopped") as stopped, patch(
             "minecraft_server_creator.dashboard_bridge.mod_update_lock", return_value=nullcontext()
@@ -52,7 +67,7 @@ class DashboardBridgeTests(unittest.TestCase):
             with self.assertRaisesRegex(DashboardBridgeError, "ausdrücklich an oder aus"):
                 bridge.handle("settings.zgc.set", {"enabled": "true"})
             result = bridge.handle("settings.zgc.set", {"enabled": True})
-        self.assertEqual(result, {"use_zgc": True, "restart_required": True})
+        self.assertEqual(result, {"use_zgc": True, "memory_min_mb": 2048, "restart_required": True})
         self.assertEqual(stopped.call_count, 2)
         manager.set_zgc_enabled.assert_called_once_with("home", True)
 

@@ -83,9 +83,9 @@ def build_java_command(profile: ServerProfile, java_path: str | Path) -> list[st
             custom_gc = _has_custom_gc_selection(user_args)
             command.append("@user_jvm_args.txt")
     use_zgc = profile.java_major >= 21 and profile.use_zgc and not custom_gc
-    # Keep the historical heap floor unless the user explicitly opts into ZGC.
-    xms_cap = 2048 if use_zgc else 1024
-    xms = min(xms_cap, max(512, profile.memory_mb // 2))
+    xms = profile.effective_memory_min_mb_for(use_zgc=use_zgc)
+    if xms > profile.memory_mb:
+        raise LaunchConfigurationError("Das minimale Heap-Limit darf das maximale Heap-Limit nicht überschreiten.")
     command.extend([f"-Xms{xms}M", f"-Xmx{profile.memory_mb}M"])
     if use_zgc:
         command.append("-XX:+UseZGC")

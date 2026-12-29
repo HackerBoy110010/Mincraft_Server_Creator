@@ -86,6 +86,7 @@ class ServerProfile:
     loader_family: str | None = None
     launch_mode: str = "jar"
     launch_target: str = "server.jar"
+    memory_min_mb: int | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():
@@ -96,8 +97,19 @@ class ServerProfile:
             raise ValidationError("Die Minecraft-Version darf nicht leer sein.")
         if self.java_major < 8:
             raise ValidationError("Die benötigte Java-Version ist ungültig.")
-        if self.memory_mb < 1024:
-            raise ValidationError("Mindestens 1024 MB RAM müssen zugewiesen werden.")
+        if (
+            isinstance(self.memory_mb, bool)
+            or not isinstance(self.memory_mb, int)
+            or self.memory_mb < 1024
+        ):
+            raise ValidationError("Das maximale Heap-Limit muss eine ganze Zahl von mindestens 1024 MB sein.")
+        if self.memory_min_mb is not None and (
+            isinstance(self.memory_min_mb, bool)
+            or not isinstance(self.memory_min_mb, int)
+            or self.memory_min_mb < 512
+            or self.memory_min_mb > self.memory_mb
+        ):
+            raise ValidationError("Das minimale Heap-Limit muss zwischen 512 MB und dem maximalen Heap-Limit liegen.")
         if not isinstance(self.use_zgc, bool):
             raise ValidationError("Die ZGC-Auswahl muss an oder aus sein.")
         if self.loader_version is not None and not re.fullmatch(
@@ -128,6 +140,17 @@ class ServerProfile:
         if not self.created_at:
             self.created_at = datetime.now(timezone.utc).isoformat()
 
+    def effective_memory_min_mb_for(self, *, use_zgc: bool | None = None) -> int:
+        if self.memory_min_mb is not None:
+            return self.memory_min_mb
+        zgc_enabled = self.use_zgc if use_zgc is None else use_zgc
+        xms_cap = 2048 if zgc_enabled else 1024
+        return min(xms_cap, max(512, self.memory_mb // 2))
+
+    @property
+    def effective_memory_min_mb(self) -> int:
+        return self.effective_memory_min_mb_for(use_zgc=self.java_major >= 21 and self.use_zgc)
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ServerProfile":
         return cls(
@@ -140,6 +163,7 @@ class ServerProfile:
             server_dir=str(data["server_dir"]),
             memory_mb=int(data.get("memory_mb", 4096)),
             use_zgc=data.get("use_zgc", False),
+            memory_min_mb=data.get("memory_min_mb"),
             loader_version=(str(data["loader_version"]) if data.get("loader_version") is not None else None),
             loader_family=(str(data["loader_family"]) if data.get("loader_family") is not None else None),
             launch_mode=str(data.get("launch_mode", "jar")),
@@ -161,6 +185,7 @@ class ServerProfile:
             "server_dir": self.server_dir,
             "memory_mb": self.memory_mb,
             "use_zgc": self.use_zgc,
+            "memory_min_mb": self.memory_min_mb,
             "loader_version": self.loader_version,
             "loader_family": self.loader_family,
             "launch_mode": self.launch_mode,
